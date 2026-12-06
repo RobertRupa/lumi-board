@@ -5,7 +5,12 @@
 #include <stdlib.h>
 constexpr int PIN_MOSI=11, PIN_SCK=12, PIN_CS=10, PIN_DC=9, PIN_RST=8;
 constexpr int PIN_Q2=13, PIN_Q4=14, PWM_CH=0, PIN_MISO=7;
-bool misoEnabled=false;
+bool misoEnabled=true;
+enum LinkResult { LINK_UNKNOWN, LINK_MATCH, LINK_INCONCLUSIVE, LINK_DISABLED };
+LinkResult linkResult=LINK_UNKNOWN;
+uint8_t readId[4]={};
+char screenLines[7][40]={};
+uint8_t screenScale=1;
 bool pwmAttached=false, inverted=true;
 uint16_t W=240,H=320,nativeW=240,nativeH=320;
 uint8_t controller=0;
@@ -80,7 +85,7 @@ void busStart(){pinMode(PIN_CS,OUTPUT);digitalWrite(PIN_CS,HIGH);pinMode(PIN_DC,
  else lcd.begin(PIN_SCK,misoEnabled?PIN_MISO:-1,PIN_MOSI,PIN_CS);
  if(!misoEnabled||software)pinMode(PIN_MISO,INPUT);
 }
-void setBus(bool soft){endWrite();if(!software)lcd.end();software=soft;busStart();}
+void setBus(bool soft){linkResult=LINK_UNKNOWN;endWrite();if(!software)lcd.end();software=soft;busStart();}
 void cancel(bool announce=true){
  endWrite();autoBacklight=false;autoPending=false;
  if(job==PROBE){busStart();initialized=false;}
@@ -89,10 +94,54 @@ void cancel(bool announce=true){
  if(announce)report("[OK] Job stopped; Q2/Q4 unchanged");
 }
 void area(uint16_t x,uint16_t y,uint16_t w,uint16_t h,uint16_t c){endWrite();rx=x;ry=y;rw=w;rh=h;rc=c;row=col=0;}
+// Compact 5x7 uppercase diagnostic font, rendered directly into the streamed raster.
+const char glyphChars[]="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-/ .";
+const uint8_t glyphs[][5]={
+ {0x7e,0x11,0x11,0x11,0x7e},{0x7f,0x49,0x49,0x49,0x36},{0x3e,0x41,0x41,0x41,0x22},{0x7f,0x41,0x41,0x22,0x1c},{0x7f,0x49,0x49,0x49,0x41},{0x7f,9,9,9,1},{0x3e,0x41,0x49,0x49,0x7a},{0x7f,8,8,8,0x7f},{0,0x41,0x7f,0x41,0},{0x20,0x40,0x41,0x3f,1},{0x7f,8,0x14,0x22,0x41},{0x7f,0x40,0x40,0x40,0x40},{0x7f,2,0x0c,2,0x7f},{0x7f,4,8,0x10,0x7f},{0x3e,0x41,0x41,0x41,0x3e},{0x7f,9,9,9,6},{0x3e,0x41,0x51,0x21,0x5e},{0x7f,9,0x19,0x29,0x46},{0x46,0x49,0x49,0x49,0x31},{1,1,0x7f,1,1},{0x3f,0x40,0x40,0x40,0x3f},{0x1f,0x20,0x40,0x20,0x1f},{0x7f,0x20,0x18,0x20,0x7f},{0x63,0x14,8,0x14,0x63},{3,4,0x78,4,3},{0x61,0x51,0x49,0x45,0x43},
+ {0x3e,0x51,0x49,0x45,0x3e},{0,0x42,0x7f,0x40,0},{0x42,0x61,0x51,0x49,0x46},{0x21,0x41,0x45,0x4b,0x31},{0x18,0x14,0x12,0x7f,0x10},{0x27,0x45,0x45,0x45,0x39},{0x3c,0x4a,0x49,0x49,0x30},{1,0x71,9,5,3},{0x36,0x49,0x49,0x49,0x36},{6,0x49,0x49,0x29,0x1e},
+ {0,0x36,0x36,0,0},{8,8,8,8,8},{0x20,0x10,8,4,2},{0,0,0,0,0},{0,0x60,0x60,0,0}};
+const char* linkText(){return linkResult==LINK_MATCH?"MATCH":linkResult==LINK_INCONCLUSIVE?"UNVERIFIED":linkResult==LINK_DISABLED?"OFF":"NOT TESTED";}
+void readReg(uint8_t code,uint8_t* out,unsigned n){
+ beginWrite(false);tx(code);digitalWrite(PIN_DC,HIGH);
+ for(unsigned i=0;i<n;i++)out[i]=lcd.transfer(0);endWrite();
+}
+void checkLink(){
+ linkResult=LINK_UNKNOWN;memset(readId,0,sizeof(readId));
+ if(!misoEnabled||software){linkResult=LINK_DISABLED;return;}
+ uint8_t a[2],b[2],c[2],d[2];
+ readReg(0xd3,readId,4);readReg(0x0b,a,2);readReg(0x0c,b,2);
+ readReg(0x0b,c,2);readReg(0x0c,d,2);
+ // DCS readback uses a dummy byte; only matching repeated expected values
+ // counts as evidence, not merely nonzero traffic or a floating GPIO.
+ linkResult=(a[1]==madctl&&c[1]==madctl&&b[1]==pixelFormat&&d[1]==pixelFormat)?LINK_MATCH:LINK_INCONCLUSIVE;
+ Serial.printf("[LINK] MISO GPIO7 %s; MADCTL %02X/%02X expected %02X; COLMOD %02X/%02X expected %02X; ID %02X %02X %02X %02X\n",linkText(),a[1],c[1],madctl,b[1],d[1],pixelFormat,readId[0],readId[1],readId[2],readId[3]);
+}
+void diagnosticScreen(){
+ checkLink();
+ screenScale=W>=216?2:1;
+ snprintf(screenLines[0],40,"LUMI LCD V0.6.5");
+ snprintf(screenLines[1],40,"MISO GPIO7: %s",linkText());
+ snprintf(screenLines[2],40,"MOSI GPIO11: %s",linkResult==LINK_MATCH?"MATCH":"TX ONLY");
+ snprintf(screenLines[3],40,"ID: %02X %02X %02X %02X",readId[0],readId[1],readId[2],readId[3]);
+ snprintf(screenLines[4],40,"LCD: %u X %u",W,H);
+ snprintf(screenLines[5],40,"SPI: %lu KHZ",(unsigned long)(hz/1000));
+ snprintf(screenLines[6],40,"Q2 PWM: %d / Q4: %d",pwm,q4);
+ job=PATTERN;drawing=8;region=15;area(0,0,W,H,0);
+}
+uint16_t diagnosticPixel(uint16_t x,uint16_t y){
+ if(x<4||y<4)return 0;
+ unsigned xx=(x-4)/screenScale,yy=(y-4)/screenScale;
+ unsigned lineNo=yy/10,idx=xx/6;
+ if(lineNo>=7||idx>=strlen(screenLines[lineNo])||xx%6>=5||yy%10>=7)return 0;
+ const char* p=strchr(glyphChars,screenLines[lineNo][idx]);
+ if(!p||!(glyphs[p-glyphChars][xx%6]&(1U<<(yy%10))))return 0;
+ return lineNo==1||lineNo==2?(linkResult==LINK_MATCH?0x07e0:0xffe0):0xffff;
+}
 uint16_t pixel(uint16_t x,uint16_t y){
  if(job!=PATTERN||drawing==0)return rc;
  if(drawing==1)return (x%20==0||y%20==0)?0xffff:0;
  if(drawing==2)return colors[min(4U,unsigned(y)*5/H)];
+ if(drawing==8)return diagnosticPixel(x,y);
  if(drawing==6)return colors[min(4U,unsigned(x)*5/W)];
  if(drawing==7)return (x==0||y==0||x==W-1||y==H-1)?0xffff:((x%16==0||y%16==0)?0x07e0:0);
  if(drawing==3){unsigned v=unsigned(x)*255/(W-1);return ((v>>3)<<11)|((v>>2)<<5)|(v>>3);}
@@ -118,7 +167,7 @@ bool strip(){
 }
 void startColor(){job=COLOR;drawing=0;area(0,0,W,H,colors[frame]);char msg[80];snprintf(msg,sizeof(msg),"[TX] %s @ %lu Hz",names[frame],(unsigned long)hz);report(msg);}
 void startTest(bool continuous){cancel(false);repeat=continuous;frame=0;startColor();}
-void startInit(bool powerWait=false,bool powerBacklight=false){cancel(false);autoBacklight=powerBacklight;initialized=false;job=powerWait?POWER_WAIT:RESET_LOW;due=millis()+(powerWait?300:(alternate?150:50));if(!powerWait)digitalWrite(PIN_RST,LOW);report("[RUN] LCD reset/init");}
+void startInit(bool powerWait=false,bool powerBacklight=false){cancel(false);linkResult=LINK_UNKNOWN;autoBacklight=powerBacklight;initialized=false;job=powerWait?POWER_WAIT:RESET_LOW;due=millis()+(powerWait?300:(alternate?150:50));if(!powerWait)digitalWrite(PIN_RST,LOW);report("[RUN] LCD reset/init");}
 void registers(){
  // Conservative DCS-only experimental profiles: no guessed vendor power voltages.
  if(controller!=0){reg(0x36,{madctl});reg(0x3a,{pixelFormat});cmd(0x11);return;}
@@ -151,10 +200,10 @@ void tick(){
  case SW_RESET:if(ready()){registers();job=SLEEP_WAIT;due=millis()+((alternate||controller)?250:50);}break;
  case SLEEP_WAIT:if(ready()){job=CLEAR;area(0,0,W,H,0);report("[TX] GRAM black before Display ON");}break;
  case CLEAR:if(strip()){cmd(0x29);job=DISPLAY_WAIT;due=millis()+100;}break;
- case DISPLAY_WAIT:if(ready()){initialized=true;if(autoBacklight&&!pwmDuringInit)pwmQ2(inverted?startupLowDuty:100-startupLowDuty);report("[OK] Init commands sent (no MISO)");startTest(false);}break;
+ case DISPLAY_WAIT:if(ready()){initialized=true;if(autoBacklight&&!pwmDuringInit)pwmQ2(inverted?startupLowDuty:100-startupLowDuty);report("[OK] Init commands sent");diagnosticScreen();}break;
  case COLOR:if(strip()){report("[TX] Frame complete 100%");job=HOLD;due=millis()+900;}else if(col==0&&row>0&&row%(H/4)==0){char msg[48];snprintf(msg,sizeof(msg),"[TX] Frame %u%%",unsigned(row)*100/H);report(msg);}break;
  case HOLD:if(ready()){if(++frame<5)startColor();else if(repeat){frame=0;startColor();}else{job=PATTERN;drawing=0;region=0;patternRegion();report("[TX] Test pattern");}}break;
- case PATTERN:if(strip()){if(!drawing&&++region<16)patternRegion();else{job=IDLE;report("[OK] Pattern sent; visually verify LCD (no MISO)");}}break;
+ case PATTERN:if(strip()){if(!drawing&&++region<16)patternRegion();else{job=IDLE;report("[OK] Raster sent; visually verify LCD");}}break;
  case PROBE:if(ready()){if(probeEdges>=30){busStart();job=IDLE;report("[OK] Probe done; send r");}else{digitalWrite(probePin,(probeEdges++%2)==0?HIGH:LOW);due=millis()+100;}}break;
  }
 }
@@ -186,14 +235,14 @@ void powerOff(){
 }
 void factorySettings(){
  cancel(false);releaseQ2();pinMode(PIN_Q4,INPUT);q4=-1;initialized=false;
- hz=1000000;mode=SPI_MODE0;misoEnabled=false;setBus(false);nativeW=240;nativeH=320;madctl=0x48;geometry();
+ hz=1000000;mode=SPI_MODE0;misoEnabled=true;setBus(false);nativeW=240;nativeH=320;madctl=0x48;geometry();
  controller=0;alternate=false;csStyle=0;frameStyle=1;pixelFormat=0x55;offsetX=offsetY=0;
  startupLowDuty=75;inverted=true;q4ActiveHigh=true;pwmHz=1000;pwmDuringInit=true;autoStart=true;heartbeat=false;
  Serial.println("[OK] RAM defaults restored; Q2/Q4 Hi-Z; send power");
 }
 void status(){
  Serial.printf("SPI=%lu Hz MODE=%u MADCTL=%02X PROFILE=%s LCD=%ux%u\n",(unsigned long)hz,mode,madctl,alternate?"alternate":"LUMI",W,H);
- Serial.printf("MISO GPIO7: %s (unverified LCD SDO)\n",misoEnabled?"enabled":"disabled");
+ Serial.printf("MISO GPIO7: %s; last test=%s; MOSI GPIO11: %s\n",misoEnabled?"enabled":"disabled",linkText(),linkResult==LINK_MATCH?"register match":"TX only");
  Serial.printf("CONTROLLER=%s NATIVE=%ux%u (configured, not detected)\n",controllerNames[controller],nativeW,nativeH);
  Serial.printf("BUS=%s CS=%u FRAME=%u PIXEL=%02X OFFSET=%u,%u\n",software?"SOFT":"HW",csStyle,frameStyle,pixelFormat,offsetX,offsetY);
  Serial.printf("JOB=%d INIT_SENT=%d REPEAT=%d ROW=%u/%u HEAP=%lu\n",job,initialized,repeat,row,rh,(unsigned long)ESP.getFreeHeap());
@@ -202,7 +251,7 @@ void status(){
  Serial.printf("GPIO8 RESET=%d GPIO9 DC=%d GPIO10 CS=%d GPIO11 MOSI=%d GPIO12 SCK=%d\n",digitalRead(8),digitalRead(9),digitalRead(10),digitalRead(11),digitalRead(12));
 }
 void help(){Serial.println(
-"=== LUMI LCD DIAGNOSTICS v0.6.4 ===\n"
+"=== LUMI LCD DIAGNOSTICS v0.6.5 ===\n"
 "1. LCD: r reset/init | t/test | loop | stop | u0/u1 | on/off | inv0/inv1 | mad XX\n"
 "2. SPI: slow=100kHz | 1/5/a/b/c=1/5/10/20/40MHz | m0..m3\n"
 "3. GPIO: g8..g12 probe | status | start0/start1 verified Q4 then init\n"
@@ -213,7 +262,7 @@ void help(){Serial.println(
 "8. Config: q2low/q2high | q4low/q4high | auto0/auto1 | factory | poweroff\n"
 "9. Geometry: res W H | rot 0/90/180/270 | profile ili9341/ili9327/st7789/ili9488 | columns | bounds | rect X Y W H\n"
 "10. Brightness: brightness N (also sets RAM startup duty)\n"
-"11. Readback: miso1/miso0 | read XX N | id (verified SDO only, hardware SPI)\n"
+"11. Readback: miso1/miso0 | read XX N | id | diag (verified SDO only, hardware SPI)\n"
 "12. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
 "Enter=execute, Backspace=edit, Up/Down=history. Default Q2 LOW-active, Q4 HIGH-active; settings are volatile.");}
 bool hexByte(const String& t){return t.length()==2&&isxdigit(t[0])&&isxdigit(t[1]);}
@@ -232,8 +281,9 @@ void execute(String s){
  if(s=="poweroff"){powerOff();return;}
  if(s=="q2low"||s=="q2high"){cancel(false);releaseQ2();inverted=s=="q2low";Serial.println("[ACK] Q2 polarity updated; Q2 Hi-Z; RAM only");return;}
  if(s=="q4low"||s=="q4high"){cancel(false);pinMode(PIN_Q4,INPUT);q4=-1;initialized=false;q4ActiveHigh=s=="q4high";Serial.println("[ACK] Q4 polarity updated; Q4 Hi-Z; RAM only");return;}
+ if(s=="diag"){cancel(false);diagnosticScreen();return;}
  if(s=="miso1"||s=="miso0"){
-  cancel(false);misoEnabled=s=="miso1";setBus(false);initialized=false;
+  cancel(false);misoEnabled=s=="miso1";linkResult=LINK_UNKNOWN;setBus(false);initialized=false;
   Serial.println(misoEnabled?"[OK] GPIO7 MISO enabled; verify LCD SDO, send r":"[OK] MISO disabled");return;
  }
  if(s=="id"||s.startsWith("read ")){
@@ -321,7 +371,7 @@ void execute(String s){
  if(freq){hz=s=="slow"?100000:s=="1"?1000000:s=="5"?5000000:s=="a"?10000000:s=="b"?20000000:40000000;Serial.printf("[OK] SPI=%lu Hz; send r to initialize\n",(unsigned long)hz);}
  else if(spiMode){const uint8_t modes[]={SPI_MODE0,SPI_MODE1,SPI_MODE2,SPI_MODE3};mode=modes[s[1]-'0'];if(software)digitalWrite(PIN_SCK,mode==SPI_MODE2||mode==SPI_MODE3);startInit();}
  else if(s=="u0"||s=="u1"){alternate=s=="u1";startInit();}
- else if(mad){madctl=strtoul(s.c_str()+4,nullptr,16);W=(madctl&0x20)?320:240;H=(madctl&0x20)?240:320;startInit();}
+ else if(mad){uint8_t next=strtoul(s.c_str()+4,nullptr,16);if(offsetX+((next&0x20)?nativeH:nativeW)>1024||offsetY+((next&0x20)?nativeW:nativeH)>1024){Serial.println("[ERR] offset + rotation exceeds diagnostic bounds");return;}madctl=next;geometry();startInit();}
  else if(s=="r")startInit();
  else if(s=="t"||s=="test"||s=="loop"){if(!initialized)Serial.println("[WARN] Init not sent; use r first");else startTest(s=="loop");}
  else if(s=="on")cmd(0x29);else if(s=="off")cmd(0x28);else if(s=="inv0")cmd(0x20);else if(s=="inv1")cmd(0x21);
@@ -352,7 +402,7 @@ void serialTick(){
 }
 void setup(){
  pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);Serial.begin(115200);busStart();line.reserve(65);
- Serial.println("\nLUMI LCD TEST v0.6.3 | Q2/Q4 Hi-Z at boot");
+ Serial.println("\nLUMI LCD TEST v0.6.5 | Q2/Q4 Hi-Z at boot");
 #if defined(LUMI_TARGET_N32R16)
  Serial.println("TARGET N32R16 | OPI flash / OPI PSRAM");
 #elif defined(LUMI_TARGET_N16R8)
