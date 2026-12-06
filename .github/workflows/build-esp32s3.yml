@@ -47,14 +47,14 @@ jobs:
           cp "$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin" dist/
           python -m esptool --chip esp32s3 image_info dist/firmware.bin
           python -m esptool --chip esp32s3 image_info dist/bootloader.bin
-          python -m esptool --chip esp32s3 merge_bin -o "dist/merged-flash-v0.6-$TARGET.bin" --flash_mode keep --flash_size keep --flash_freq keep 0x0 dist/bootloader.bin 0x8000 dist/partitions.bin 0xe000 dist/boot_app0.bin 0x10000 dist/firmware.bin
+          python -m esptool --chip esp32s3 merge_bin -o "dist/merged-flash-v0.6.1-$TARGET.bin" --flash_mode keep --flash_size keep --flash_freq keep 0x0 dist/bootloader.bin 0x8000 dist/partitions.bin 0xe000 dist/boot_app0.bin 0x10000 dist/firmware.bin
           python scripts/verify_image.py "$TARGET"
           cd dist
           sha256sum *.bin > SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: lumi-lcd-v0.6-${{ matrix.target }}
+          name: lumi-lcd-v0.6.1-${{ matrix.target }}
           path: esp32s3_lcd_test/dist/
           if-no-files-found: error
       - uses: actions/upload-artifact@v4

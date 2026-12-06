@@ -15,6 +15,11 @@ bool software=false, transaction=false;
 uint8_t csStyle=0, frameStyle=1, pixelFormat=0x55, drawing=0;
 uint16_t offsetX=0,offsetY=0;
 bool autoBacklight=false;
+// v0.5 p75 with default non-inverted PWM meant 75% HIGH, 25% LOW.
+int startupLowDuty=25;
+uint32_t pwmHz=1000;
+bool pwmDuringInit=true;
+void pwmQ2(int percent);
 void rawQ2(int level);void rawQ4(int level);
 // CS0: STM32-style command/data bytes individually framed; pixel payload streamed.
  // CS1: command+register parameters together, RAMWR separately.
@@ -135,7 +140,7 @@ void tick(){
  case SW_RESET:if(ready()){registers();job=SLEEP_WAIT;due=millis()+(alternate?250:50);}break;
  case SLEEP_WAIT:if(ready()){job=CLEAR;area(0,0,W,H,0);report("[TX] GRAM black before Display ON");}break;
  case CLEAR:if(strip()){cmd(0x29);job=DISPLAY_WAIT;due=millis()+100;}break;
- case DISPLAY_WAIT:if(ready()){initialized=true;if(autoBacklight)rawQ2(LOW);report("[OK] Init commands sent (no MISO)");startTest(false);}break;
+ case DISPLAY_WAIT:if(ready()){initialized=true;if(autoBacklight&&!pwmDuringInit)pwmQ2(inverted?startupLowDuty:100-startupLowDuty);report("[OK] Init commands sent (no MISO)");startTest(false);}break;
  case COLOR:if(strip()){report("[TX] Frame complete 100%");job=HOLD;due=millis()+900;}else if(col==0&&row>0&&row%(H/4)==0){char msg[48];snprintf(msg,sizeof(msg),"[TX] Frame %u%%",unsigned(row)*100/H);report(msg);}break;
  case HOLD:if(ready()){if(++frame<5)startColor();else if(repeat){frame=0;startColor();}else{job=PATTERN;drawing=0;region=0;patternRegion();report("[TX] Test pattern");}}break;
  case PATTERN:if(strip()){if(!drawing&&++region<16)patternRegion();else{job=IDLE;report("[OK] Pattern sent; visually verify LCD (no MISO)");}}break;
@@ -148,11 +153,11 @@ void releaseQ2(){if(pwmAttached){ledcDetachPin(PIN_Q2);pwmAttached=false;}pinMod
 void rawQ2(int level){releaseQ2();digitalWrite(PIN_Q2,level);pinMode(PIN_Q2,OUTPUT);q2=level;}
 void rawQ4(int level){digitalWrite(PIN_Q4,level);pinMode(PIN_Q4,OUTPUT);q4=level;}
 void pwmQ2(int percent){
- if(!pwmAttached){ledcSetup(PWM_CH,1000,8);ledcWrite(PWM_CH,inverted?255:0);ledcAttachPin(PIN_Q2,PWM_CH);pwmAttached=true;}
+ if(!pwmAttached){ledcSetup(PWM_CH,pwmHz,8);ledcWrite(PWM_CH,inverted?255:0);ledcAttachPin(PIN_Q2,PWM_CH);pwmAttached=true;}
  pwm=percent;q2=-2;
  unsigned duty=(percent*255+50)/100;
  ledcWrite(PWM_CH,inverted?255-duty:duty);
- Serial.printf("Q2 requested PWM=%d%% inverted=%d\n",percent,inverted);
+ Serial.printf("[OK] Q2 PWM request=%d%% HIGH=%u/255 LOW=%u/255 freq=%lu Hz inverted=%d\n",percent,inverted?255-duty:duty,inverted?duty:255-duty,(unsigned long)pwmHz,inverted);
 }
 
 void status(){
@@ -160,17 +165,19 @@ void status(){
  Serial.printf("BUS=%s CS=%u FRAME=%u PIXEL=%02X OFFSET=%u,%u\n",software?"SOFT":"HW",csStyle,frameStyle,pixelFormat,offsetX,offsetY);
  Serial.printf("JOB=%d INIT_SENT=%d REPEAT=%d ROW=%u/%u HEAP=%lu\n",job,initialized,repeat,row,rh,(unsigned long)ESP.getFreeHeap());
  Serial.printf("Q2=%s PWM=%d%% inverted=%d Q4=%s (commanded states)\n",q2==-2?"PWM":q2==-1?"HI-Z":q2?"HIGH":"LOW",pwm,inverted,q4==-1?"HI-Z":q4?"HIGH":"LOW");
+ Serial.printf("POWER startup LOW=%d%% PWM=%lu Hz timing=%s\n",startupLowDuty,(unsigned long)pwmHz,pwmDuringInit?"before reset":"after init");
  Serial.printf("GPIO8 RESET=%d GPIO9 DC=%d GPIO10 CS=%d GPIO11 MOSI=%d GPIO12 SCK=%d\n",digitalRead(8),digitalRead(9),digitalRead(10),digitalRead(11),digitalRead(12));
 }
 void help(){Serial.println(
-"=== LUMI LCD DIAGNOSTICS v0.6 ===\n"
+"=== LUMI LCD DIAGNOSTICS v0.6.1 ===\n"
 "1. LCD: r reset/init | t/test | loop | stop | u0/u1 | on/off | inv0/inv1 | mad XX\n"
 "2. SPI: slow=100kHz | 1/5/a/b/c=1/5/10/20/40MHz | m0..m3\n"
 "3. GPIO: g8..g12 probe | status | start0/start1 verified Q4 then init\n"
 "4. Power: q0/q1/qz | w0/w1/wz | p0..p100 | i invert PWM | z release both\n"
 "5. Bus: hw/soft | cs0/1/2 | frame0/1/2 | fmt565/fmt666 | offset X Y | legacy\n"
 "6. Patterns: grid/zones/gradient/checker/bars | fill RRGGBB | raw XX [YY ...] | power\n"
-"7. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
+"7. PWM: high N | low N | bootlow N | pwmhz N | before/after | power (default LOW 25%, HIGH 75%)\n"
+"8. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
 "Enter=execute, Backspace=edit, Up/Down=history. Q2/Q4 active LOW observed; power is explicit.");}
 bool hexByte(const String& t){return t.length()==2&&isxdigit(t[0])&&isxdigit(t[1]);}
 void execute(String s){
@@ -182,6 +189,17 @@ void execute(String s){
  if(s=="hb0"||s=="hb1"){heartbeat=s=="hb1";Serial.println("[ACK] Heartbeat updated");return;}
  if(s=="echo0"||s=="echo1"){echo=s=="echo1";Serial.println("[ACK] Echo updated");return;}
  if(s=="stop"){Serial.println("[ACK]");cancel();return;}
+ if(s=="before"||s=="after"){pwmDuringInit=s=="before";Serial.println("[ACK] Power timing updated for next power command");return;}
+ if(s.startsWith("high ")||s.startsWith("low ")||s.startsWith("bootlow ")||s.startsWith("pwmhz ")){
+  int split=s.indexOf(' ');String arg=s.substring(split+1);bool valid=arg.length()>0&&arg.length()<=5;for(unsigned i=0;i<arg.length();i++)if(!isdigit(arg[i]))valid=false;
+  unsigned v=arg.toInt();bool frequency=s.startsWith("pwmhz ");
+  if(!valid||(frequency?(v<100||v>20000):v>100)){Serial.println("[ERR] PWM range 0..100%, frequency 100..20000 Hz");return;}
+  Serial.println("[ACK]");
+  if(s.startsWith("bootlow ")){startupLowDuty=v;Serial.println("[OK] Startup LOW duty updated");}
+  else if(frequency){int saved=pwm;bool active=pwmAttached;if(active)releaseQ2();pwmHz=v;if(active)pwmQ2(saved);Serial.printf("[OK] PWM frequency=%lu Hz\n",(unsigned long)pwmHz);}
+  else{unsigned low=s.startsWith("low ")?v:100-v;pwmQ2(inverted?low:100-low);}
+  return;
+ }
  if(s=="legacy"||s=="hw"||s=="soft"||s=="fmt565"||s=="fmt666"||s=="power"||s=="grid"||s=="zones"||s=="gradient"||s=="checker"||s=="bars"||s=="cs0"||s=="cs1"||s=="cs2"||s=="frame0"||s=="frame1"||s=="frame2"||s.startsWith("offset ")||s.startsWith("raw ")||s.startsWith("fill ")){
   if(s.startsWith("offset ")){int x,y;char extra;if(sscanf(s.c_str()+7,"%d %d %c",&x,&y,&extra)!=2||x<0||y<0||x+W>1024||y+H>1024){Serial.println("[ERR] offset bounds");return;}cancel(false);offsetX=x;offsetY=y;Serial.println("[ACK] Offset set; verify panel limits");return;}
   if(s.startsWith("raw ")){
@@ -196,7 +214,7 @@ void execute(String s){
   else if(s.startsWith("cs")){csStyle=s[2]-'0';}
   else if(s.startsWith("frame")){frameStyle=s[5]-'0';}
   else if(s=="fmt565"||s=="fmt666"){pixelFormat=s=="fmt565"?0x55:0x66;reg(0x3a,{pixelFormat});}
-  else if(s=="power"){rawQ2(HIGH);rawQ4(LOW);startInit(true,true);}
+  else if(s=="power"){rawQ2(HIGH);rawQ4(LOW);if(pwmDuringInit)pwmQ2(inverted?startupLowDuty:100-startupLowDuty);startInit(true,true);}
   else{drawing=s=="grid"?1:s=="zones"?2:s=="gradient"?3:s=="checker"?4:5;job=PATTERN;region=0;patternRegion();}
   return;
  }
@@ -208,7 +226,11 @@ void execute(String s){
  if(duty){for(unsigned i=1;i<s.length();i++)if(!isdigit(s[i]))duty=false;if(s.substring(1).toInt()>100)duty=false;}
  bool known=freq||spiMode||mad||gpio||duty||s=="r"||s=="t"||s=="test"||s=="loop"||s=="u0"||s=="u1"||s=="on"||s=="off"||s=="inv0"||s=="inv1"||s=="start0"||s=="start1"||s=="q0"||s=="q1"||s=="qz"||s=="w0"||s=="w1"||s=="wz"||s=="z"||s=="i";
  if(!known){Serial.println("[ERR] Unknown/invalid command; ? for help");return;}
- Serial.println("[ACK]");cancel(false);
+ Serial.println("[ACK]");
+ if(duty){pwmQ2(s.substring(1).toInt());return;}
+ if(s=="w0"||s=="w1"){rawQ2(s=="w1"?HIGH:LOW);return;}
+ if(s=="wz"){releaseQ2();return;}
+ cancel(false);
  if(freq){hz=s=="slow"?100000:s=="1"?1000000:s=="5"?5000000:s=="a"?10000000:s=="b"?20000000:40000000;Serial.printf("[OK] SPI=%lu Hz; send r to initialize\n",(unsigned long)hz);}
  else if(spiMode){const uint8_t modes[]={SPI_MODE0,SPI_MODE1,SPI_MODE2,SPI_MODE3};mode=modes[s[1]-'0'];if(software)digitalWrite(PIN_SCK,mode==SPI_MODE2||mode==SPI_MODE3);startInit();}
  else if(s=="u0"||s=="u1"){alternate=s=="u1";startInit();}
@@ -243,7 +265,7 @@ void serialTick(){
 }
 void setup(){
  pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);Serial.begin(115200);busStart();line.reserve(65);
- Serial.println("\nLUMI LCD TEST v0.6 | Q2/Q4 Hi-Z at boot");
+ Serial.println("\nLUMI LCD TEST v0.6.1 | Q2/Q4 Hi-Z at boot");
 #if defined(LUMI_TARGET_N32R16)
  Serial.println("TARGET N32R16 | OPI flash / OPI PSRAM");
 #elif defined(LUMI_TARGET_N16R8)
@@ -252,6 +274,6 @@ void setup(){
  Serial.println("TARGET N8R8 | QIO flash / OPI PSRAM");
 #endif
  Serial.printf("Flash=%lu bytes PSRAM=%lu bytes\n",(unsigned long)ESP.getFlashChipSize(),(unsigned long)ESP.getPsramSize());
- help();status();Serial.println("Verify wiring; power = Q4 LOW -> reset/init -> Q2 LOW. No automatic init.");prompt();
+ help();status();Serial.println("Verify wiring; power = Q4 LOW + Q2 PWM -> reset/init (default HIGH 75%). No automatic init.");prompt();
 }
 void loop(){serialTick();tick();if(heartbeat&&millis()-lastHeartbeat>=5000){lastHeartbeat=millis();char msg[80];snprintf(msg,sizeof(msg),"[HB] uptime=%lus job=%d",(unsigned long)(millis()/1000),job);report(msg);}delay(1);}
