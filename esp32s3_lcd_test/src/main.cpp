@@ -7,8 +7,11 @@
 constexpr int PIN_MOSI=11, PIN_SCK=12, PIN_CS=10, PIN_DC=9, PIN_RST=8;
 constexpr int PIN_Q2=13, PIN_Q4=14, PWM_CH=0;
 bool pwmAttached=false, inverted=true;
-uint16_t W=240,H=320;
+uint16_t W=240,H=320,nativeW=240,nativeH=320;
+uint8_t controller=0;
+const char* controllerNames[]={"LUMI/ILI9341","ILI9327 experimental","ST7789 experimental","ILI9488 experimental"};
 uint8_t mode=SPI_MODE0, madctl=0x48;
+void geometry(){W=(madctl&0x20)?nativeH:nativeW;H=(madctl&0x20)?nativeW:nativeH;}
 bool alternate=false;
 SPIClass lcd(FSPI);
 uint32_t hz=1000000;
@@ -89,6 +92,8 @@ uint16_t pixel(uint16_t x,uint16_t y){
  if(job!=PATTERN||drawing==0)return rc;
  if(drawing==1)return (x%20==0||y%20==0)?0xffff:0;
  if(drawing==2)return colors[min(4U,unsigned(y)*5/H)];
+ if(drawing==6)return colors[min(4U,unsigned(x)*5/W)];
+ if(drawing==7)return (x==0||y==0||x==W-1||y==H-1)?0xffff:((x%16==0||y%16==0)?0x07e0:0);
  if(drawing==3){unsigned v=unsigned(x)*255/(W-1);return ((v>>3)<<11)|((v>>2)<<5)|(v>>3);}
  if(drawing==4)return (x%20<2||y%20<2)?0xffff:((x/20+y/20)%2?0xf800:0x001f);
  return colors[min(7U,unsigned(x)*8/W)];
@@ -114,6 +119,8 @@ void startColor(){job=COLOR;drawing=0;area(0,0,W,H,colors[frame]);char msg[80];s
 void startTest(bool continuous){cancel(false);repeat=continuous;frame=0;startColor();}
 void startInit(bool powerWait=false,bool powerBacklight=false){cancel(false);autoBacklight=powerBacklight;initialized=false;job=powerWait?POWER_WAIT:RESET_LOW;due=millis()+(powerWait?300:(alternate?150:50));if(!powerWait)digitalWrite(PIN_RST,LOW);report("[RUN] LCD reset/init");}
 void registers(){
+ // Conservative DCS-only experimental profiles: no guessed vendor power voltages.
+ if(controller!=0){reg(0x36,{madctl});reg(0x3a,{pixelFormat});cmd(0x11);return;}
  if(alternate){reg(0xcf,{0x00,0xc1,0x30});reg(0xed,{0x64,0x03,0x12,0x81});reg(0xe8,{0x85,0x00,0x78});reg(0xcb,{0x39,0x2c,0x00,0x34,0x02});reg(0xf7,{0x20});reg(0xea,{0,0});reg(0xc0,{0x23});reg(0xc1,{0x10});reg(0xc5,{0x3e,0x28});reg(0xc7,{0x86});reg(0xb1,{0x00,0x18});reg(0xb6,{0x08,0x82,0x27});reg(0xf2,{0});reg(0x26,{1});}else{
  reg(0xcb,{0x39,0x2c,0x00,0x34,0x02});reg(0xcf,{0x00,0xc1,0x30});reg(0xe8,{0x85,0x00,0x78});reg(0xea,{0x00,0x00});reg(0xed,{0x64,0x03,0x12,0x81});reg(0xf7,{0x20});
  reg(0xc0,{0x23});reg(0xc1,{0x10});reg(0xc5,{0x3e,0x28});reg(0xc7,{0x86});reg(0x36,{madctl});reg(0x3a,{pixelFormat});reg(0xb1,{0x00,0x18});reg(0xb6,{0x08,0x82,0x27});reg(0xf2,{0x00});reg(0x26,{0x01});
@@ -140,7 +147,7 @@ void tick(){
  case POWER_WAIT:if(ready()){digitalWrite(PIN_RST,LOW);job=RESET_LOW;due=millis()+(alternate?150:50);}break;
  case RESET_LOW:if(ready()){digitalWrite(PIN_RST,HIGH);job=RESET_HIGH;due=millis()+(alternate?150:50);}break;
  case RESET_HIGH:if(ready()){cmd(0x01);job=SW_RESET;due=millis()+(alternate?150:50);}break;
- case SW_RESET:if(ready()){registers();job=SLEEP_WAIT;due=millis()+(alternate?250:50);}break;
+ case SW_RESET:if(ready()){registers();job=SLEEP_WAIT;due=millis()+((alternate||controller)?250:50);}break;
  case SLEEP_WAIT:if(ready()){job=CLEAR;area(0,0,W,H,0);report("[TX] GRAM black before Display ON");}break;
  case CLEAR:if(strip()){cmd(0x29);job=DISPLAY_WAIT;due=millis()+100;}break;
  case DISPLAY_WAIT:if(ready()){initialized=true;if(autoBacklight&&!pwmDuringInit)pwmQ2(inverted?startupLowDuty:100-startupLowDuty);report("[OK] Init commands sent (no MISO)");startTest(false);}break;
@@ -166,19 +173,20 @@ void pwmQ2(int percent){
 // One versioned NVS record; explicit save only, no periodic writes.
 struct Settings {
  uint32_t magic, spiHz, pwmFrequency;
- uint16_t x,y;
+ uint16_t x,y,nw,nh;
+ uint8_t profile;
  uint8_t lowDuty, q2Inverted, q4High, automatic, beforeInit, soft, spiMode, cs, frame, format, orientation, alt;
 };
-constexpr uint32_t CONFIG_MAGIC=0x4c060200;
+constexpr uint32_t CONFIG_MAGIC=0x4c060300;
 Settings snapshot(){
- return {CONFIG_MAGIC,hz,pwmHz,offsetX,offsetY,uint8_t(startupLowDuty),uint8_t(inverted),uint8_t(q4ActiveHigh),uint8_t(autoStart),uint8_t(pwmDuringInit),uint8_t(software),mode,csStyle,frameStyle,pixelFormat,madctl,uint8_t(alternate)};
+ return {CONFIG_MAGIC,hz,pwmHz,offsetX,offsetY,nativeW,nativeH,controller,uint8_t(startupLowDuty),uint8_t(inverted),uint8_t(q4ActiveHigh),uint8_t(autoStart),uint8_t(pwmDuringInit),uint8_t(software),mode,csStyle,frameStyle,pixelFormat,madctl,uint8_t(alternate)};
 }
-Settings defaults(){return {CONFIG_MAGIC,1000000,1000,0,0,75,1,1,0,1,0,SPI_MODE0,0,1,0x55,0x48,0};}
+Settings defaults(){return {CONFIG_MAGIC,1000000,1000,0,0,240,320,0,75,1,1,0,1,0,SPI_MODE0,0,1,0x55,0x48,0};}
 bool validSettings(const Settings& c){
- return c.magic==CONFIG_MAGIC&&c.spiHz>=100000&&c.spiHz<=40000000&&c.pwmFrequency>=100&&c.pwmFrequency<=20000&&c.lowDuty<=100&&c.q2Inverted<=1&&c.q4High<=1&&c.automatic<=1&&c.beforeInit<=1&&c.soft<=1&&(c.spiMode==SPI_MODE0||c.spiMode==SPI_MODE1||c.spiMode==SPI_MODE2||c.spiMode==SPI_MODE3)&&c.cs<=2&&c.frame<=2&&(c.format==0x55||c.format==0x66)&&c.alt<=1&&uint32_t(c.x)+((c.orientation&0x20)?320:240)<=1024&&uint32_t(c.y)+((c.orientation&0x20)?240:320)<=1024;
+ return c.magic==CONFIG_MAGIC&&c.spiHz>=100000&&c.spiHz<=40000000&&c.pwmFrequency>=100&&c.pwmFrequency<=20000&&c.lowDuty<=100&&c.q2Inverted<=1&&c.q4High<=1&&c.automatic<=1&&c.beforeInit<=1&&c.soft<=1&&(c.spiMode==SPI_MODE0||c.spiMode==SPI_MODE1||c.spiMode==SPI_MODE2||c.spiMode==SPI_MODE3)&&c.cs<=2&&c.frame<=2&&(c.format==0x55||c.format==0x66)&&c.alt<=1&&c.profile<=3&&c.nw>=16&&c.nw<=480&&c.nh>=16&&c.nh<=480&&uint32_t(c.x)+((c.orientation&0x20)?c.nh:c.nw)<=1024&&uint32_t(c.y)+((c.orientation&0x20)?c.nw:c.nh)<=1024;
 }
 void applySettings(const Settings& c){
- hz=c.spiHz;pwmHz=c.pwmFrequency;offsetX=c.x;offsetY=c.y;startupLowDuty=c.lowDuty;inverted=c.q2Inverted;q4ActiveHigh=c.q4High;autoStart=c.automatic;pwmDuringInit=c.beforeInit;software=c.soft;mode=c.spiMode;csStyle=c.cs;frameStyle=c.frame;pixelFormat=c.format;madctl=c.orientation;alternate=c.alt;W=(madctl&0x20)?320:240;H=(madctl&0x20)?240:320;
+ hz=c.spiHz;pwmHz=c.pwmFrequency;offsetX=c.x;offsetY=c.y;startupLowDuty=c.lowDuty;inverted=c.q2Inverted;q4ActiveHigh=c.q4High;autoStart=c.automatic;pwmDuringInit=c.beforeInit;software=c.soft;mode=c.spiMode;csStyle=c.cs;frameStyle=c.frame;pixelFormat=c.format;madctl=c.orientation;alternate=c.alt;nativeW=c.nw;nativeH=c.nh;controller=c.profile;geometry();
 }
 bool loadSettings(){
  Preferences p;if(!p.begin("lumi-lcd",true))return false;
@@ -211,6 +219,7 @@ void factorySettings(){
 }
 void status(){
  Serial.printf("SPI=%lu Hz MODE=%u MADCTL=%02X PROFILE=%s LCD=%ux%u\n",(unsigned long)hz,mode,madctl,alternate?"alternate":"LUMI",W,H);
+ Serial.printf("CONTROLLER=%s NATIVE=%ux%u (configured, not detected)\n",controllerNames[controller],nativeW,nativeH);
  Serial.printf("BUS=%s CS=%u FRAME=%u PIXEL=%02X OFFSET=%u,%u\n",software?"SOFT":"HW",csStyle,frameStyle,pixelFormat,offsetX,offsetY);
  Serial.printf("JOB=%d INIT_SENT=%d REPEAT=%d ROW=%u/%u HEAP=%lu\n",job,initialized,repeat,row,rh,(unsigned long)ESP.getFreeHeap());
  Serial.printf("Q2=%s PWM=%d%% inverted=%d Q4=%s (commanded states)\n",q2==-2?"PWM":q2==-1?"HI-Z":q2?"HIGH":"LOW",pwm,inverted,q4==-1?"HI-Z":q4?"HIGH":"LOW");
@@ -218,7 +227,7 @@ void status(){
  Serial.printf("GPIO8 RESET=%d GPIO9 DC=%d GPIO10 CS=%d GPIO11 MOSI=%d GPIO12 SCK=%d\n",digitalRead(8),digitalRead(9),digitalRead(10),digitalRead(11),digitalRead(12));
 }
 void help(){Serial.println(
-"=== LUMI LCD DIAGNOSTICS v0.6.2 ===\n"
+"=== LUMI LCD DIAGNOSTICS v0.6.3 ===\n"
 "1. LCD: r reset/init | t/test | loop | stop | u0/u1 | on/off | inv0/inv1 | mad XX\n"
 "2. SPI: slow=100kHz | 1/5/a/b/c=1/5/10/20/40MHz | m0..m3\n"
 "3. GPIO: g8..g12 probe | status | start0/start1 verified Q4 then init\n"
@@ -227,7 +236,9 @@ void help(){Serial.println(
 "6. Patterns: grid/zones/gradient/checker/bars | fill RRGGBB | raw XX [YY ...] | power\n"
 "7. PWM: high N | low N | bootlow N | pwmhz N | before/after | power (default LOW 75%, HIGH 25%)\n"
 "8. Config: q2low/q2high | q4low/q4high | auto0/auto1 | save | factory | poweroff\n"
-"9. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
+"9. Geometry: res W H | rot 0/90/180/270 | profile ili9341/ili9327/st7789/ili9488 | columns | bounds | rect X Y W H\n"
+"10. Brightness: brightness N (also sets startup duty; save to persist)\n"
+"11. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
 "Enter=execute, Backspace=edit, Up/Down=history. Default Q2 LOW-active, Q4 HIGH-active; save is explicit.");}
 bool hexByte(const String& t){return t.length()==2&&isxdigit(t[0])&&isxdigit(t[1]);}
 void execute(String s){
@@ -245,6 +256,38 @@ void execute(String s){
  if(s=="poweroff"){powerOff();return;}
  if(s=="q2low"||s=="q2high"){cancel(false);releaseQ2();inverted=s=="q2low";Serial.println("[ACK] Q2 polarity updated; Q2 Hi-Z; save to persist");return;}
  if(s=="q4low"||s=="q4high"){cancel(false);pinMode(PIN_Q4,INPUT);q4=-1;initialized=false;q4ActiveHigh=s=="q4high";Serial.println("[ACK] Q4 polarity updated; Q4 Hi-Z; save to persist");return;}
+ if(s.startsWith("brightness ")){
+  String arg=s.substring(11);bool valid=arg.length()>0&&arg.length()<=3;for(unsigned i=0;i<arg.length();i++)if(!isdigit(arg[i]))valid=false;
+  int v=arg.toInt();if(!valid||v>100){Serial.println("[ERR] brightness 0..100");return;}
+  autoPending=false;startupLowDuty=inverted?v:100-v;pwmQ2(v);Serial.println("[OK] Brightness and startup duty set; save to persist");return;
+ }
+ if(s.startsWith("res ")||s.startsWith("rot ")||s.startsWith("profile ")){
+  uint16_t nw=nativeW,nh=nativeH;uint8_t m=madctl,c=controller,f=pixelFormat;
+  if(s.startsWith("res ")){
+   int w,h;char extra;if(sscanf(s.c_str()+4,"%d %d %c",&w,&h,&extra)!=2||w<16||w>480||h<16||h>480){Serial.println("[ERR] res W H, each 16..480");return;}
+   // res specifies logical dimensions in current orientation.
+   nw=(m&0x20)?h:w;nh=(m&0x20)?w:h;
+  }else if(s.startsWith("rot ")){
+   String v=s.substring(4);if(v=="0")m=0x48;else if(v=="90")m=0x28;else if(v=="180")m=0x88;else if(v=="270")m=0xe8;else{Serial.println("[ERR] rot 0/90/180/270");return;}
+  }else{
+   String v=s.substring(8);
+   if(v=="ili9341"){c=0;nw=240;nh=320;f=0x55;}
+   else if(v=="ili9327"){c=1;nw=240;nh=400;f=0x55;}
+   else if(v=="st7789"){c=2;nw=240;nh=320;f=0x55;}
+   else if(v=="ili9488"){c=3;nw=320;nh=480;f=0x66;}
+   else{Serial.println("[ERR] unknown profile");return;}
+  }
+  unsigned w=(m&0x20)?nh:nw,h=(m&0x20)?nw:nh;
+  if(offsetX+w>1024||offsetY+h>1024){Serial.println("[ERR] offset + geometry exceeds diagnostic bounds");return;}
+  cancel(false);nativeW=nw;nativeH=nh;madctl=m;controller=c;pixelFormat=f;geometry();initialized=false;
+  Serial.printf("[OK] %s logical=%ux%u MADCTL=%02X; send r\n",controllerNames[controller],W,H,madctl);return;
+ }
+ if(s=="columns"||s=="bounds"||s.startsWith("rect ")){
+  int x=0,y=0,w=W,h=H;char extra;
+  if(s.startsWith("rect ")&&(sscanf(s.c_str()+5,"%d %d %d %d %c",&x,&y,&w,&h,&extra)!=4||x<0||y<0||x>=W||y>=H||w<=0||h<=0||w>W-x||h>H-y)){Serial.println("[ERR] rect X Y W H outside logical canvas");return;}
+  cancel(false);drawing=s=="columns"?6:s=="bounds"?7:0;job=PATTERN;region=15;area(x,y,w,h,0xffff);
+  Serial.printf("[ACK] GRAM window %u,%u .. %u,%u\n",unsigned(x)+offsetX,unsigned(y)+offsetY,unsigned(x+w-1)+offsetX,unsigned(y+h-1)+offsetY);return;
+ }
  if(s=="before"||s=="after"){pwmDuringInit=s=="before";Serial.println("[ACK] Power timing updated for next power command");return;}
  if(s.startsWith("high ")||s.startsWith("low ")||s.startsWith("bootlow ")||s.startsWith("pwmhz ")){
   int split=s.indexOf(' ');String arg=s.substring(split+1);bool valid=arg.length()>0&&arg.length()<=5;for(unsigned i=0;i<arg.length();i++)if(!isdigit(arg[i]))valid=false;
@@ -265,7 +308,7 @@ void execute(String s){
   }
   if(s.startsWith("fill ")){String h=s.substring(5);bool valid=h.length()==6;for(unsigned i=0;i<h.length();i++)if(!isxdigit(h[i]))valid=false;if(!valid){Serial.println("[ERR] fill RRGGBB");return;}uint32_t v=strtoul(h.c_str(),nullptr,16);cancel(false);drawing=0;job=PATTERN;region=15;area(0,0,W,H,((v>>8)&0xf800)|((v>>5)&0x07e0)|((v>>3)&0x1f));Serial.println("[ACK] Fill started");return;}
   cancel(false);Serial.println("[ACK]");
-  if(s=="legacy"){hz=1000000;mode=SPI_MODE0;setBus(false);csStyle=0;frameStyle=1;pixelFormat=0x55;madctl=0x48;W=240;H=320;offsetX=offsetY=0;alternate=false;initialized=false;Serial.println("[OK] LUMI legacy profile; send r");}
+  if(s=="legacy"){hz=1000000;mode=SPI_MODE0;setBus(false);csStyle=0;frameStyle=1;pixelFormat=0x55;madctl=0x48;nativeW=240;nativeH=320;controller=0;geometry();offsetX=offsetY=0;alternate=false;initialized=false;Serial.println("[OK] LUMI legacy profile; send r");}
   else if(s=="hw"||s=="soft"){setBus(s=="soft");initialized=false;}
   else if(s.startsWith("cs")){csStyle=s[2]-'0';}
   else if(s.startsWith("frame")){frameStyle=s[5]-'0';}
@@ -321,7 +364,7 @@ void serialTick(){
 }
 void setup(){
  pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);Serial.begin(115200);bool loaded=loadSettings();busStart();line.reserve(65);
- Serial.println("\nLUMI LCD TEST v0.6.2 | Q2/Q4 Hi-Z at boot");
+ Serial.println("\nLUMI LCD TEST v0.6.3 | Q2/Q4 Hi-Z at boot");
 #if defined(LUMI_TARGET_N32R16)
  Serial.println("TARGET N32R16 | OPI flash / OPI PSRAM");
 #elif defined(LUMI_TARGET_N16R8)

@@ -71,3 +71,17 @@ Owner reports hb0, legacy, p75, q1 makes image appear; v0.6.1 power makes it dis
 | factory | Clear only this firmware NVS configuration, restore RAM defaults and release Q2/Q4 |
 
 NVS uses one versioned, validated record in namespace lumi-lcd. Missing/invalid record falls back to defaults. Saved autostart starts after a 5-second cancel window; stop or auto0 cancels pending start. No automatic save. pN changes live PWM only; set bootlow N before save to change startup physical duty. Raw q0/q1 and w0/w1 unchanged. Polarity changes release associated pin and require explicit power command. The optional after mode deliberately delays PWM until init, for comparison only. Retain isolated original transistor circuits. No MISO; visible image alone is not proof of correct pixels. Test fill FF0000/00FF00/0000FF.
+
+
+## v0.6.3 geometry diagnostics
+Owner reports higher physical HIGH duty reduces brightness, consistent with Q2 active LOW; about one fifth of image remains absent. 240x400 is a hypothesis, not a measured resolution. ILI9341 nominal geometry is 240x320. Do not infer the controller from the missing area alone.
+
+Commands (stop active test before changing geometry):
+- res W H: logical canvas 16..480 per axis; preserves current MADCTL orientation. res 240 400 and res 400 240 are independent diagnostic windows, not panel detection.
+- rot 0/90/180/270: swaps logical dimensions on MV change, preserves native geometry.
+- profile ili9341/ili9327/st7789/ili9488: nominal geometry 240x320/240x400/240x320/320x480, RGB565 except ILI9488 RGB666. Non-LUMI profiles are conservative DCS-only experiments (MADCTL, COLMOD, Sleep Out, GRAM clear, Display ON); NOT full vendor-specific initialization or verified compatibility. No guessed analog power register values.
+- zones: five horizontal colored bands; columns: five vertical bands; bounds: outer border and 16-pixel grid; rect X Y W H: white rectangle in explicit window. Existing offset X Y applies to all writes. Limits of 1024 addresses are software diagnostic bounds, not guaranteed panel GRAM capacity.
+- brightness N: logical active duty 0..100, updates startup physical LOW duty and live PWM without cancelling active test. save persists settings.
+- NVS schema changed: prior v0.6.2 record is rejected, factory defaults used, autostart off until explicitly saved. New geometry, controller and orientation saved alongside previous settings.
+
+Suggested controlled test: hb0, legacy, power; wait for completion; stop; bounds; zones; columns. Then res 240 400, r, bounds; compare rot 90, r, bounds (400x240); compare profile ili9327, r. Use one command at a time; stop cancels previous job. Restore legacy if image worsens. Compare frame0/frame1/frame2 and cs0/cs1/cs2 without changing several variables together. Check the physical location of missing strip under rotation, and measure supply/RESET/SPI if it remains fixed. No MISO readback or physical verification. Build outputs merged-flash-v0.6.3-<target>.bin.
