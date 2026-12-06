@@ -1,0 +1,27 @@
+name: Minimal ESP32-S3 LCD example
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'examples/lcd_minimal/**'
+      - '.github/workflows/build-lcd-minimal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [n8r8, n16r8, n32r16]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/lcd_minimal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install platformio==6.1.18
+      - run: pio run -e ${{ matrix.target }}
