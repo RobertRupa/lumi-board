@@ -6,9 +6,9 @@ Updated 2026-12-06. Applies to the owner-tested LUMI board with 12-contact J8 FP
 
 - **Write-only SPI, 4-wire control** (SCK, MOSI, CS, D/C), separate active-low reset and original Q2/Q4 driver circuits.
 - **No MISO/SDO output on the LCD flex**, confirmed by the board owner. Do not connect GPIO7 to the flex. Unknown contacts are not candidate MISO connections.
-- **Physical LCD resolution: 400 x 240 pixels (width x height, landscape), confirmed by the board owner.** The working ILI9327 software profile uses RGB565; the existing firmware defaults to a rotated 240 x 400 logical address space. Owner reported a visible pattern with `profile ili9327` then `r`, and operation at requested 40 MHz. Physical controller marking/ID is not confirmed; ILI9327 is a functional profile, not a proven chip identity.
-- Recovered STM32 firmware uses an ILI9341-style command sequence and a 153600-byte clear (320 x 240); this is historical software evidence, not proof of the physical geometry or silicon type. Do not use the legacy profile as the default for this panel.
-- v0.6.8 firmware defaults: MADCTL C0, 40 MHz requested SPI, DMA, 240 x 400 logical portrait canvas (not the physical landscape resolution). These are compiled settings, not measured electrical timing or proof of color/orientation correctness.
+- **Physical LCD resolution: 320 x 240 pixels (width x height, landscape), confirmed by the board owner.** The working ILI9327 software profile uses RGB565; the existing firmware defaults to an experimental 240 x 400 logical address space, larger than the confirmed physical panel. Owner reported a visible pattern with `profile ili9327` then `r`, and operation at requested 40 MHz. Physical controller marking/ID is not confirmed; ILI9327 is a functional profile, not a proven chip identity.
+- Recovered STM32 firmware uses an ILI9341-style command sequence and a 153600-byte clear (320 x 240); this agrees with the newly confirmed physical pixel count, but does not prove the silicon type. Compare the legacy profile separately if needed.
+- v0.6.8 firmware defaults: MADCTL C0, 40 MHz requested SPI, DMA, 240 x 400 experimental portrait canvas (larger than the physical panel). These are compiled settings, not measured electrical timing or proof of color/orientation correctness.
 
 ## J8 electrical connection
 
@@ -44,7 +44,7 @@ The owner-observed working control combination is Q2 active LOW and Q4 HIGH. A h
 | Q2 GPIO13 | PWM 1 kHz, logical 75%, approximately 75% LOW / 25% HIGH |
 | Q4 GPIO14 | HIGH |
 | Profile | ILI9327 (minimal DCS sequence) |
-| Physical resolution | 400 x 240 (landscape, owner-confirmed) |
+| Physical resolution | 320 x 240 (landscape, owner-confirmed) |
 | Existing compiled logical geometry | 240 x 400 (portrait), offsets 0,0 |
 | Pixel format | RGB565, COLMOD 55, high byte first |
 | MADCTL | C0 (orientation/color correction hypothesis from earlier photo) |
@@ -73,13 +73,13 @@ power
 ```
 Wait for initialization and pattern. `miso0` reconfigures the bus; `power` reinitializes. All settings are volatile. At reboot v0.6.8 enables optional MISO again; documentation cleanup does not change compiled firmware. Leave GPIO7 disconnected and interpret UNVERIFIED / all-00 or all-FF reads as expected absence of readback, not panel failure. Do not use id/read/miso1 on this flex. Visual pattern inspection and external probing are the validation methods.
 
-## Landscape addressing (400 x 240)
+## Landscape addressing (320 x 240)
 
-For the current diagnostic firmware, select `rot 90` then `r` to request the 400 x 240 logical canvas (MADCTL 60), or `rot 270` then `r` for the opposite orientation (MADCTL A0). Both are existing software presets; correct visual orientation still requires testing. A landscape full-screen window is CASET `2A 00 00 01 8F`, PASET `2B 00 00 00 EF`, RAMWR `2C`, followed by 192000 RGB565 pixel bytes. The pixel count and payload are unchanged. Existing compiled defaults and the minimal example source remain portrait; this documentation-only correction does not change firmware.
+For the current diagnostic firmware, select `rot 90`, then `res 320 240`, then `r` to request a 320 x 240 logical canvas (MADCTL 60), or use `rot 270` instead for the opposite orientation (MADCTL A0). Correct visual orientation and controller address limits still require testing. A landscape full-screen window is CASET `2A 00 00 01 3F`, PASET `2B 00 00 00 EF`, RAMWR `2C`, followed by 153600 RGB565 pixel bytes (76800 pixels). One row is 640 bytes; two exact-size RGB565 framebuffers require 307200 bytes. Existing compiled defaults and minimal example remain experimental 240 x 400 canvases; this documentation-only correction does not change firmware. Historical benchmarks below used 192000 bytes and must not be presented as measurements at the corrected resolution.
 
 ## Performance evidence (owner serial log, 2026-12-06)
 
-v0.6.8, DMA=1, PSRAM buffers=1, 240x400 logical portrait canvas, RGB565, 192000 pixel bytes per full composite. Last complete benchall sweep, three frames per requested clock:
+v0.6.8, DMA=1, PSRAM buffers=1, historical 240x400 experimental canvas, RGB565, 192000 pixel bytes per full composite. Last complete benchall sweep, three frames per requested clock:
 
 | Requested MHz | Mean TX FPS | Mean frame ms | Payload KiB/s |
 |---:|---:|---:|---:|

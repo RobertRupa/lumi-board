@@ -7,7 +7,7 @@ does not by default replace the internal 64 KiB bootloader.
 
 ## LCD
 
-See [canonical LCD reference](../docs/LCD.md). The STM32 reconstruction preserves a historical ILI9341-style driver; it is not the current ESP32-S3 working ILI9327 profile (physical 400x240 landscape panel, existing 240x400 logical portrait canvas). No MISO/SDO on the LCD flex. The STM32 source has not been changed by this documentation cleanup.
+See [canonical LCD reference](../docs/LCD.md). The STM32 reconstruction preserves a historical ILI9341-style driver; it is not the current ESP32-S3 working ILI9327 profile (physical 320x240 landscape panel, existing experimental 240x400 logical canvas). No MISO/SDO on the LCD flex. The STM32 source has not been changed by this documentation cleanup.
 
 ## Recovered peripheral map
 

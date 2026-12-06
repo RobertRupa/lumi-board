@@ -2,7 +2,7 @@
 
 ## LCD connector J8 (12-contact FPC)
 
-See the [canonical LCD hardware and initialization reference](../docs/LCD.md#j8-electrical-connection) for the complete current wiring, Q2/Q4 precautions and write-only interface. Physical resolution is 400x240 (landscape, owner-confirmed). The flex has no MISO/SDO output (owner confirmation). ILI9327 is the working profile, not a confirmed silicon ID.
+See the [canonical LCD hardware and initialization reference](../docs/LCD.md#j8-electrical-connection) for the complete current wiring, Q2/Q4 precautions and write-only interface. Physical resolution is 320x240 (landscape, owner-confirmed). The flex has no MISO/SDO output (owner confirmation). ILI9327 is the working profile, not a confirmed silicon ID.
 
 ## Storage and mixed-signal
 

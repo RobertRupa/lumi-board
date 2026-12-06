@@ -6,4 +6,4 @@
 - [STM32F730 hardware reconstruction](lumi_boilerplate/README.md) — original firmware evidence and boilerplate.
 - [GitHub Actions builds](https://github.com/RobertRupa/lumi-board/actions).
 
-LCD flex is write-only SPI with no MISO/SDO output. The physical LCD resolution is 400x240 (landscape, owner-confirmed); ILI9327 is the working software profile; exact controller identity is unconfirmed.
+LCD flex is write-only SPI with no MISO/SDO output. The physical LCD resolution is 320x240 (landscape, owner-confirmed); ILI9327 is the working software profile; exact controller identity is unconfirmed.
