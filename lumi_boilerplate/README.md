@@ -102,3 +102,7 @@ validated updater or a separately tested QSPI programming procedure.
 The sample initializes only the reconstructed register-level features. A
 production SDMMC2 driver, QSPI update path, USB stack, audio flow, NFC/I2C
 protocols, and button debouncing are intentionally not guessed.
+
+## ESP32-S3 LCD diagnostic firmware
+
+See [ESP32-S3 LCD test v0.3](../esp32s3_lcd_test/README.md) for the diagnostic command reference, Q2/Q4 control precautions and Web Flasher build. Owner observed backlight but no image with v0.2; serial logs showed completion of SPI writes, not panel acknowledgement. v0.3 adds slower SPI, alternate init, manual power sequencing, GPIO probing and display tests.
