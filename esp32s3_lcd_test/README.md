@@ -17,9 +17,9 @@ Standalone SPI test, adapted from the previously prepared LCD test project and t
 
 Disconnect original MCU outputs before driving the LCD. Retain original Q2/Q4 driver circuits, isolate STM32 control outputs and verify voltage, polarity and current limits before applying any GPIO signal. Never connect GPIO13/14 directly to J8.11/10. GPIO13/14 default to high impedance; this does not guarantee either transistor is off. See [hardware pinout](../lumi_boilerplate/PINOUT.md).
 
-Build: `pio run -e esp32s3`. Flash: `pio run -e esp32s3 -t upload`. Monitor: `pio device monitor` (115200). Commands (send with newline): t=test, r=reset/init, 1/5/a/b/c=1/5/10/20/40 MHz; q0/q1/qz=Q4 low/high/Hi-Z; w0/w1/wz=Q2 low/high/Hi-Z; p0..p100=Q2 PWM at 1 kHz; i=invert PWM and release Q2; z=release both; ?=help. Raw levels are not confirmed on/off states. Reinitialize with r after establishing panel power. Start PWM at low verified active duty. Serial output confirms transmission, not display response.
+Build: `pio run -e n32r16`. Flash: `pio run -e n32r16 -t upload`. Monitor: `pio device monitor` (115200). Commands (send with newline): t=test, r=reset/init, 1/5/a/b/c=1/5/10/20/40 MHz; q0/q1/qz=Q4 low/high/Hi-Z; w0/w1/wz=Q2 low/high/Hi-Z; p0..p100=Q2 PWM at 1 kHz; i=invert PWM and release Q2; z=release both; ?=help. Raw levels are not confirmed on/off states. Reinitialize with r after establishing panel power. Start PWM at low verified active duty. Serial output confirms transmission, not display response.
 
-[GitHub Actions](../../actions) builds firmware and uploads individual BINs, a merged flash image for address 0x0, and SHA256 checksums. The merged image is for the default 8 MB DevKitC-1 configuration; verify your module before flashing. Physical LCD testing is still required.
+[GitHub Actions](../../actions) builds firmware and uploads individual BINs, a merged flash image for address 0x0, and SHA256 checksums. Select the merged image matching the exact module; never force DIO/8MB in the flasher. Physical LCD testing is still required.
 
 ## v0.3 diagnostic procedure
 
@@ -40,3 +40,13 @@ At boot Q2/Q4 stay Hi-Z; no LCD commands are sent until requested. Establish ver
 | status | Current SPI/configuration status |
 
 CS remains asserted across command and parameters, including RAM write payload. Sleep-out wait is 250 ms. GPIO probes hold other lines at known levels and do not toggle Q2/Q4. Only use Q2/Q4 commands with isolated original driver circuits and verified electrical limits. No MISO means no panel acknowledgement. Core-dump flash warnings from old firmware may be removed by erasing flash before programming (destroys existing contents).
+
+## v0.4 memory targets
+
+| Environment | Flash | PSRAM | SDK memory type | Bootloader |
+|---|---|---|---|---|
+| n8r8 | 8 MB Quad | 8 MB Octal | qio_opi | QIO 80 MHz |
+| n16r8 | 16 MB Quad | 8 MB Octal | qio_opi | QIO 80 MHz |
+| n32r16 | 32 MB Octal | 16 MB Octal | opi_opi | OPI 80 MHz |
+
+N32R16 assumes an octal-flash module such as WROOM-2 N32R16V; check module marking and read-only flash_id/eFuse summary. PlatformIO 6.10.0 selects OPI bootloader ELF for opi_opi and encodes DOUT in the ROM-compatible image header. Quad targets use QIO bootloader with DIO header. Merge retains original headers; CI checks bootloader selection, header mode/size and segment equality. Flash the matching merged file at 0x0 without overriding flash parameters. All targets use the same compact OTA partition layout below 8 MB (no filesystem/core dump partition), not the full capacity. Existing flash contents may need erasure; back up first. No eFuse modification. LCD diagnostics and GPIO map remain unchanged. Runtime logs show target and detected memory sizes. Hardware boot is not verified by CI.

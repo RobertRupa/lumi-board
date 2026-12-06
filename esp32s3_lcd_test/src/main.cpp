@@ -59,13 +59,21 @@ void probe(int pin){
  for(int i=0;i<15;i++){digitalWrite(pin,HIGH);delay(100);digitalWrite(pin,LOW);delay(100);}
  busStart();Serial.println("Probe complete. Send r to reinitialize.");
 }
-void help(){Serial.println("v0.3: slow=100kHz | m0..m3 SPI mode | u0/u1 LUMI/alternate init | mad XX hex | on/off | inv0/inv1 | loop/stop | g8..g12 probe | start0/start1 set verified Q4 level then init | status");Serial.println("t test | r reset/init | 1/5/a/b/c SPI MHz | q0/q1/qz Q4 low/high/Hi-Z | w0/w1/wz Q2 low/high/Hi-Z | p0..p100 Q2 PWM | i invert PWM (releases Q2) | z release both | ? help");}
+void help(){Serial.println("v0.4: slow=100kHz | m0..m3 SPI mode | u0/u1 LUMI/alternate init | mad XX hex | on/off | inv0/inv1 | loop/stop | g8..g12 probe | start0/start1 set verified Q4 level then init | status");Serial.println("t test | r reset/init | 1/5/a/b/c SPI MHz | q0/q1/qz Q4 low/high/Hi-Z | w0/w1/wz Q2 low/high/Hi-Z | p0..p100 Q2 PWM | i invert PWM (releases Q2) | z release both | ? help");}
 void setup(){
  pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);
  Serial.begin(115200);delay(1000);
  pinMode(PIN_CS,OUTPUT);digitalWrite(PIN_CS,HIGH);pinMode(PIN_DC,OUTPUT);digitalWrite(PIN_DC,HIGH);pinMode(PIN_RST,OUTPUT);digitalWrite(PIN_RST,HIGH);
  lcd.begin(PIN_SCK,-1,PIN_MOSI,PIN_CS);
- Serial.println("LUMI LCD TEST v0.3 | Q2 GPIO13/Q4 GPIO14 Hi-Z at boot");
+ Serial.println("LUMI LCD TEST v0.4 | Q2 GPIO13/Q4 GPIO14 Hi-Z at boot");
+ #if defined(LUMI_TARGET_N32R16)
+ Serial.println("TARGET N32R16 | OPI flash / OPI PSRAM");
+#elif defined(LUMI_TARGET_N16R8)
+ Serial.println("TARGET N16R8 | QIO flash / OPI PSRAM");
+#else
+ Serial.println("TARGET N8R8 | QIO flash / OPI PSRAM");
+#endif
+ Serial.printf("Flash=%lu bytes PSRAM=%lu bytes\n",(unsigned long)ESP.getFlashChipSize(),(unsigned long)ESP.getPsramSize());
  help();Serial.println("Verify panel supply and Q4/Q2 wiring, then send r or start0/start1 (verified polarity only). No automatic initialization at boot.");
 }
 void execute(String s){

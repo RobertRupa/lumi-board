@@ -106,3 +106,6 @@ protocols, and button debouncing are intentionally not guessed.
 ## ESP32-S3 LCD diagnostic firmware
 
 See [ESP32-S3 LCD test v0.3](../esp32s3_lcd_test/README.md) for the diagnostic command reference, Q2/Q4 control precautions and Web Flasher build. Owner observed backlight but no image with v0.2; serial logs showed completion of SPI writes, not panel acknowledgement. v0.3 adds slower SPI, alternate init, manual power sequencing, GPIO probing and display tests.
+
+
+ESP32-S3 diagnostic v0.4 adds N8R8, N16R8 and N32R16 memory-specific builds; see [target and flash instructions](../esp32s3_lcd_test/README.md#v04-memory-targets). No STM32 firmware changes.
