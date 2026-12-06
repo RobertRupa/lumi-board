@@ -109,3 +109,6 @@ See [ESP32-S3 LCD test v0.3](../esp32s3_lcd_test/README.md) for the diagnostic c
 
 
 ESP32-S3 diagnostic v0.4 adds N8R8, N16R8 and N32R16 memory-specific builds; see [target and flash instructions](../esp32s3_lcd_test/README.md#v04-memory-targets). No STM32 firmware changes.
+
+
+v0.5 adds cooperative LCD jobs and interactive Serial TUI; see [diagnostics](../esp32s3_lcd_test/README.md#v05-cooperative-serial-tui).

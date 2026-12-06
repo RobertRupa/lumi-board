@@ -1,6 +1,6 @@
 # LUMI LCD test — ESP32-S3
 
-Standalone SPI test, adapted from the previously prepared LCD test project and the recovered [ILI9341 driver](../lumi_boilerplate/src/ili9341.c). Native 240x320 address space with MADCTL 0x48; RGB565, SPI mode 0, initial 100 kHz.
+Standalone SPI test, adapted from the previously prepared LCD test project and the recovered [ILI9341 driver](../lumi_boilerplate/src/ili9341.c). Native 240x320 address space with MADCTL 0x48; RGB565, SPI mode 0, initial 5 MHz.
 
 | J8 | LCD | ESP32-S3 |
 |---|---|---|
@@ -50,3 +50,9 @@ CS remains asserted across command and parameters, including RAM write payload. 
 | n32r16 | 32 MB Octal | 16 MB Octal | opi_opi | OPI 80 MHz |
 
 N32R16 assumes an octal-flash module such as WROOM-2 N32R16V; check module marking and read-only flash_id/eFuse summary. PlatformIO 6.10.0 selects OPI bootloader ELF for opi_opi and encodes DOUT in the ROM-compatible image header. Quad targets use QIO bootloader with DIO header. Merge retains original headers; CI checks bootloader selection, header mode/size and segment equality. Flash the matching merged file at 0x0 without overriding flash parameters. All targets use the same compact OTA partition layout below 8 MB (no filesystem/core dump partition), not the full capacity. Existing flash contents may need erasure; back up first. No eFuse modification. LCD diagnostics and GPIO map remain unchanged. Runtime logs show target and detected memory sizes. Hardware boot is not verified by CI.
+
+## v0.5 cooperative Serial TUI
+
+115200 8N1, LF or CRLF, disable terminal local echo (firmware echoes by default). Enter executes, Backspace edits, ANSI Up/Down recalls eight recent commands, Ctrl-C or stop cancels active job. RX and ACK/ERR distinguish accepted commands from actual panel response. Use ?/menu/help, history, status, echo0/echo1, hb0/hb1 (5-second heartbeat). Default SPI 5 MHz. Frequency commands only set speed; send r afterwards. r/u0/u1/m0..m3/mad XX initialize and run a test; t/test and loop require initialization commands to have been sent. Tests use one horizontal row per tick, releasing CS after each RAM write. At 100 kHz a 320-pixel row takes about 51 ms on wire; cancellation is cooperative, not hard real-time. Reset delays and GPIO probe are state-driven. Any valid mutating command replaces the current job; status/help/history/echo/heartbeat do not. Q2/Q4 remain manually controlled, cancellation does not change them. GPIO status reports sampled logic and commanded Q states, not measured voltage. No MISO acknowledgment. Physical LCD validation required.
+
+Build all: pio run. Web Flasher: select matching merged-flash-v0.5-<target>.bin at 0x0, preserve headers.
