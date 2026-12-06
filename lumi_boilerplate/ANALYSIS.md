@@ -30,6 +30,17 @@ The active application contains a dedicated ILI9341-style driver with:
 The LCD command sequence and active bitmap path establish the controller
 family independently of the partially obscured physical panel marking.
 
+## Physical LCD connector evidence
+
+Owner-reported continuity measurements associate J8 pins 2–6 with LQFP144
+pins 67, 64, 65, 68 and 66 respectively. J8.1 is ground; J8.11 and J8.12
+measure 3.3 V. J8.6 measures approximately 10 kΩ to ground.
+The earlier reported connection of J8.7 to MCU pin 38 was corrected:
+no connection was found. These measurements supplement the firmware
+reconstruction; they do not establish the backlight circuit or the functions
+of J8.8–10. See [PINOUT.md](PINOUT.md#lcd-connector-j8-12-contact-fpc)
+for the current connector map and confidence notes.
+
 ## Limitations
 
 Binary decompilation cannot restore original source names, project structure,
