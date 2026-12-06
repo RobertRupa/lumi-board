@@ -4,7 +4,7 @@ target = sys.argv[1]
 expected = {"n8r8": (2, 3), "n16r8": (2, 4), "n32r16": (3, 5)}
 mode, size = expected[target]
 d = Path("dist")
-merged = (d / f"merged-flash-v0.5-{target}.bin").read_bytes()
+merged = (d / f"merged-flash-v0.6-{target}.bin").read_bytes()
 for offset, name in [(0,"bootloader.bin"),(0x8000,"partitions.bin"),(0xe000,"boot_app0.bin"),(0x10000,"firmware.bin")]:
     data = (d / name).read_bytes()
     assert merged[offset:offset+len(data)] == data, name

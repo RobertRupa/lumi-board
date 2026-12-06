@@ -46,3 +46,7 @@ Binary decompilation cannot restore original source names, project structure,
 USB descriptors, or complete application-level NFC/audio protocols. The
 boilerplate reconstructs the verified hardware map and low-level drivers; it
 does not claim to be source-identical to the stock firmware.
+
+
+## v0.6 bench observations (owner report)
+Q2 GPIO13 control LOW (w0) activates backlight, PWM works. Q4 GPIO14 control LOW (q0) changes panel appearance; precise switched circuit function remains unverified. With q0/w0, screen white; u0/u1 and LCD off/on/inversion commands produce no visible change. Earlier pattern showed static on about one fifth. These are observations, not proof of SPI communication. v0.6 adds active-low defaults, manual power sequence, legacy SPI framing and GRAM diagnostics. Retain original transistor circuits; never drive J8.10/11 directly.

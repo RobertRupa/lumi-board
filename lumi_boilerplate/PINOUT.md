@@ -78,3 +78,7 @@ quad-read mode at `0x90000000`.
   transaction tracing or live probing. They are not invented in this project.
 - USB is implemented by the stock application, but this project only enables
   the confirmed pins and clock; it does not include a USB stack.
+
+
+## v0.6 bench observations (owner report)
+Q2 GPIO13 control LOW (w0) activates backlight, PWM works. Q4 GPIO14 control LOW (q0) changes panel appearance; precise switched circuit function remains unverified. With q0/w0, screen white; u0/u1 and LCD off/on/inversion commands produce no visible change. Earlier pattern showed static on about one fifth. These are observations, not proof of SPI communication. v0.6 adds active-low defaults, manual power sequence, legacy SPI framing and GRAM diagnostics. Retain original transistor circuits; never drive J8.10/11 directly.

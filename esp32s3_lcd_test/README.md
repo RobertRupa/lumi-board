@@ -56,3 +56,24 @@ N32R16 assumes an octal-flash module such as WROOM-2 N32R16V; check module marki
 115200 8N1, LF or CRLF, disable terminal local echo (firmware echoes by default). Enter executes, Backspace edits, ANSI Up/Down recalls eight recent commands, Ctrl-C or stop cancels active job. RX and ACK/ERR distinguish accepted commands from actual panel response. Use ?/menu/help, history, status, echo0/echo1, hb0/hb1 (5-second heartbeat). Default SPI 5 MHz. Frequency commands only set speed; send r afterwards. r/u0/u1/m0..m3/mad XX initialize and run a test; t/test and loop require initialization commands to have been sent. Tests use one horizontal row per tick, releasing CS after each RAM write. At 100 kHz a 320-pixel row takes about 51 ms on wire; cancellation is cooperative, not hard real-time. Reset delays and GPIO probe are state-driven. Any valid mutating command replaces the current job; status/help/history/echo/heartbeat do not. Q2/Q4 remain manually controlled, cancellation does not change them. GPIO status reports sampled logic and commanded Q states, not measured voltage. No MISO acknowledgment. Physical LCD validation required.
 
 Build all: pio run. Web Flasher: select matching merged-flash-v0.5-<target>.bin at 0x0, preserve headers.
+
+## v0.6 LUMI legacy / transport diagnostics
+
+Owner hardware observation: q0 changes panel appearance, w0 activates backlight and produces white screen, PWM works; u0/u1 and off/on/inv1/inv0 show no visible change; about one fifth showed static during earlier pattern test. This does not establish SPI reception or exact Q4 electrical function. Both controls observed active-low; GPIO13/14 remain Hi-Z at boot, PWM is inverted by default. Explicit `power` sets Q2 HIGH, Q4 LOW, waits, resets/initializes/clears GRAM, sends Display ON, then sets Q2 LOW. Verify circuit isolation and voltage first.
+
+Default SPI 1 MHz, mode 0, legacy CS0, rectangle streaming, RGB565, zero offsets. Legacy reproduces recovered driver register order, per-byte register CS, separate RAMWR command and continuous pixel payload, 50 ms reset/recovery/sleep-out and black fill before Display ON (with additional 100 ms post-on guard). Alternate init uses longer waits. This is a reconstruction, not a verified timing capture of factory firmware. Commands:
+
+| Command | Action |
+|---|---|
+| legacy | Restore default LUMI transfer profile; then r |
+| hw / soft | Hardware / GPIO bit-bang SPI; then r |
+| cs0 / cs1 / cs2 | Per-byte register CS + separate RAMWR / grouped register CS + separate RAMWR / grouped register CS + RAMWR payload |
+| frame0 / frame1 / frame2 | Full-frame raster / rectangle regions / row windows |
+| fmt565 / fmt666 | Write COLMOD 55/66, 2/3 bytes per pixel |
+| offset X Y | Nonnegative GRAM address offsets, diagnostic range up to 1023; check actual panel bounds |
+| raw XX [YY ...] | Raw hex LCD command, optional up to 20 data bytes (no reads) |
+| fill RRGGBB | Solid color |
+| grid / zones / gradient / checker / bars | Raster test patterns; zones divides height into five colored bands |
+| power | Explicit active-low Q4/Q2 sequence |
+
+Software SPI is limited by GPIO/delay overhead (requested frequency is not measured); 16 pixels per tick, hardware 128. Continuous frame/rectangle CS remains low across ticks, released by stop or other mutating commands. GPIO probe and TUI are preserved. No MISO; logs confirm writes, not reception. Test `legacy`, `power`, `stop`, `raw 28`, `raw 29`, `soft`, `slow`, `r` separately. Inspect RESET/DC/CS/SCK/MOSI at LCD J8, not just at ESP32. Use a scope to confirm voltage levels, continuity and isolation. Build outputs merged-flash-v0.6-<target>.bin.

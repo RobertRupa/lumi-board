@@ -112,3 +112,7 @@ ESP32-S3 diagnostic v0.4 adds N8R8, N16R8 and N32R16 memory-specific builds; see
 
 
 v0.5 adds cooperative LCD jobs and interactive Serial TUI; see [diagnostics](../esp32s3_lcd_test/README.md#v05-cooperative-serial-tui).
+
+
+## v0.6 bench observations (owner report)
+Q2 GPIO13 control LOW (w0) activates backlight, PWM works. Q4 GPIO14 control LOW (q0) changes panel appearance; precise switched circuit function remains unverified. With q0/w0, screen white; u0/u1 and LCD off/on/inversion commands produce no visible change. Earlier pattern showed static on about one fifth. These are observations, not proof of SPI communication. v0.6 adds active-low defaults, manual power sequence, legacy SPI framing and GRAM diagnostics. Retain original transistor circuits; never drive J8.10/11 directly.
