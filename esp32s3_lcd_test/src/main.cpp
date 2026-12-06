@@ -16,12 +16,14 @@ unsigned benchTarget=0,benchDone=0,animationFrame=0;
 bool animate=false,overlay=true;
 uint32_t frameBytes=0;
 uint16_t headerHeight=0;
+bool compositeHeaderPhase=false;
+uint32_t patternStartedUs=0,lastPatternUs=0;
 uint8_t screenScale=1;
 bool pwmAttached=false, inverted=true;
 uint16_t W=240,H=400,nativeW=240,nativeH=400;
 uint8_t controller=1;
 const char* controllerNames[]={"LUMI/ILI9341","ILI9327 experimental","ST7789 experimental","ILI9488 experimental"};
-uint8_t mode=SPI_MODE0, madctl=0x48;
+uint8_t mode=SPI_MODE0, madctl=0xc0;
 void geometry(){W=(madctl&0x20)?nativeH:nativeW;H=(madctl&0x20)?nativeW:nativeH;}
 bool alternate=false;
 SPIClass lcd(FSPI);
@@ -96,7 +98,7 @@ void cancel(bool announce=true){
  endWrite();autoBacklight=false;autoPending=false;animate=false;benchTarget=0;
  if(job==PROBE){busStart();initialized=false;}
  if(job>=POWER_WAIT&&job<=DISPLAY_WAIT){digitalWrite(PIN_RST,HIGH);initialized=false;}
- job=IDLE;repeat=false;digitalWrite(PIN_CS,HIGH);
+ job=IDLE;repeat=false;compositeHeaderPhase=false;digitalWrite(PIN_CS,HIGH);
  if(announce)report("[OK] Job stopped; Q2/Q4 unchanged");
 }
 void area(uint16_t x,uint16_t y,uint16_t w,uint16_t h,uint16_t c){endWrite();rx=x;ry=y;rw=w;rh=h;rc=c;row=col=0;}
@@ -125,9 +127,9 @@ void checkLink(){
 const char* shortController(){return controller==0?"ILI9341":controller==1?"ILI9327":controller==2?"ST7789":"ILI9488";}
 void prepareHeader(){
  // Fit long status lines on 240 px; use short labels and two-digit fractional FPS.
- screenScale=W>=240?2:1;
- headerHeight=min(unsigned(H/2),unsigned(4+9*10*screenScale));
- snprintf(screenLines[0],40,"LUMI V0.6.6");
+ screenScale=(W>=240&&H>=240)?2:1;
+ headerHeight=min(unsigned(H/2),unsigned(4+9*9*screenScale));
+ snprintf(screenLines[0],40,"LUMI V0.6.7");
  snprintf(screenLines[1],40,"%s %uX%u",shortController(),W,H);
  snprintf(screenLines[2],40,"MISO7: %s",linkText());
  snprintf(screenLines[3],40,"MOSI11: %s",linkResult==LINK_MATCH?"MATCH":"TX ONLY");
@@ -138,42 +140,51 @@ void prepareHeader(){
  if(benchDone)snprintf(screenLines[8],40,"BENCH %u: %.2f FPS",benchDone,1000000.0*benchDone/benchTotal);
  else snprintf(screenLines[8],40,"BENCH: READY");
 }
+// Header and test pattern use non-overlapping address windows. No full-screen
+// color fill is issued while the overlay is enabled.
+void beginPattern(){
+ compositeHeaderPhase=false;job=PATTERN;drawing=8;region=15;
+ uint16_t top=overlay?headerHeight:0;
+ area(0,top,W,H-top,0);patternStartedUs=micros();
+}
 void nextComposite(){
- prepareHeader();job=PATTERN;drawing=8;region=15;area(0,0,W,H,0);
- frameBytes=uint32_t(W)*H*(pixelFormat==0x66?3:2);frameStartedUs=micros();
+ prepareHeader();frameBytes=uint32_t(W)*H*(pixelFormat==0x66?3:2);frameStartedUs=micros();
+ if(overlay){compositeHeaderPhase=true;job=PATTERN;drawing=9;region=15;area(0,0,W,headerHeight,0);}
+ else beginPattern();
 }
 void diagnosticScreen(){
  checkLink();nextComposite();
 }
 void completeComposite(){
+ lastPatternUs=micros()-patternStartedUs;
  lastFrameUs=micros()-frameStartedUs;if(!lastFrameUs)lastFrameUs=1;
- Serial.printf("[FPS] %.3f FPS | %.2f ms | %.2f KiB/s | %lu pixel bytes\\n",1000000.0/lastFrameUs,lastFrameUs/1000.0,frameBytes*1000000.0/lastFrameUs/1024.0,(unsigned long)frameBytes);
+ Serial.printf("[FPS] %.3f FPS | %.2f ms | %.2f KiB/s | %lu pixel bytes | pattern %.2f ms\\n",1000000.0/lastFrameUs,lastFrameUs/1000.0,frameBytes*1000000.0/lastFrameUs/1024.0,(unsigned long)frameBytes,lastPatternUs/1000.0);
  if(benchTarget){
   ++benchDone;benchTotal+=lastFrameUs;
   if(benchDone==1||lastFrameUs<benchMin)benchMin=lastFrameUs;
   if(lastFrameUs>benchMax)benchMax=lastFrameUs;
   if(benchDone>=benchTarget){
    Serial.printf("[BENCH] frames=%u avg=%.3f FPS avg_ms=%.2f min_ms=%.2f max_ms=%.2f payload=%.2f KiB/s\\n",benchDone,1000000.0*benchDone/benchTotal,benchTotal/1000.0/benchDone,benchMin/1000.0,benchMax/1000.0,frameBytes*1000000.0*benchDone/benchTotal/1024.0);
-   benchTarget=0;animate=false;if(!overlay){job=IDLE;return;}prepareHeader();
-   job=PATTERN;drawing=9;region=15;area(0,0,W,headerHeight,0);return;
+   benchTarget=0;animate=false;
   }
  }
  if(animate||benchTarget){++animationFrame;nextComposite();}
- else{if(!overlay){job=IDLE;return;}prepareHeader();job=PATTERN;drawing=9;region=15;area(0,0,W,headerHeight,0);}
+ else if(overlay){prepareHeader();compositeHeaderPhase=false;job=PATTERN;drawing=9;region=15;area(0,0,W,headerHeight,0);}
+ else job=IDLE;
 }
 uint16_t diagnosticPixel(uint16_t x,uint16_t y){
  if(x<4||y<4)return 0;
  unsigned xx=(x-4)/screenScale,yy=(y-4)/screenScale;
- unsigned lineNo=yy/10,idx=xx/6;
- if(lineNo>=9||idx>=strlen(screenLines[lineNo])||xx%6>=5||yy%10>=7)return 0;
+ unsigned lineNo=yy/9,idx=xx/6;
+ if(lineNo>=9||idx>=strlen(screenLines[lineNo])||xx%6>=5||yy%9>=7)return 0;
  const char* p=strchr(glyphChars,screenLines[lineNo][idx]);
- if(!p||!(glyphs[p-glyphChars][xx%6]&(1U<<(yy%10))))return 0;
+ if(!p||!(glyphs[p-glyphChars][xx%6]&(1U<<(yy%9))))return 0;
  return lineNo==2||lineNo==3?(linkResult==LINK_MATCH?0x07e0:0xffe0):0xffff;
 }
 uint16_t pixel(uint16_t x,uint16_t y){
  if(job!=PATTERN||drawing==0)return rc;
  if(drawing==1)return (x%20==0||y%20==0)?0xffff:0;
- if(drawing==2)return colors[min(4U,unsigned(y)*5/H)];
+ if(drawing==2)return colors[min(4U,unsigned(y-ry)*5/rh)];
  if(drawing==9)return diagnosticPixel(x,y);
  if(drawing==8){
   unsigned top=overlay?headerHeight:0;
@@ -185,7 +196,7 @@ uint16_t pixel(uint16_t x,uint16_t y){
   return ((x/16+py/16+animationFrame)%2)?0xffff:0x001f;
  }
  if(drawing==6)return colors[min(4U,unsigned(x)*5/W)];
- if(drawing==7)return (x==0||y==0||x==W-1||y==H-1)?0xffff:((x%16==0||y%16==0)?0x07e0:0);
+ if(drawing==7)return (x==0||y==ry||x==W-1||y==H-1)?0xffff:((x%16==0||y%16==0)?0x07e0:0);
  if(drawing==3){unsigned v=unsigned(x)*255/(W-1);return ((v>>3)<<11)|((v>>2)<<5)|(v>>3);}
  if(drawing==4)return (x%20<2||y%20<2)?0xffff:((x/20+y/20)%2?0xf800:0x001f);
  return colors[min(7U,unsigned(x)*8/W)];
@@ -207,9 +218,9 @@ bool strip(){
  col+=count;if(col==rw){col=0;++row;if(frameStyle==2)endWrite();}
  if(row>=rh){endWrite();return true;}return false;
 }
-void startColor(){job=COLOR;drawing=0;area(0,0,W,H,colors[frame]);char msg[80];snprintf(msg,sizeof(msg),"[TX] %s @ %lu Hz",names[frame],(unsigned long)hz);report(msg);}
+void startColor(){job=COLOR;drawing=0;uint16_t top=overlay?headerHeight:0;area(0,top,W,H-top,colors[frame]);char msg[80];snprintf(msg,sizeof(msg),"[TX] %s @ %lu Hz",names[frame],(unsigned long)hz);report(msg);}
 void startTest(bool continuous){cancel(false);repeat=continuous;frame=0;startColor();}
-void startInit(bool powerWait=false,bool powerBacklight=false){cancel(false);linkResult=LINK_UNKNOWN;lastFrameUs=0;benchDone=0;benchTotal=0;autoBacklight=powerBacklight;initialized=false;job=powerWait?POWER_WAIT:RESET_LOW;due=millis()+(powerWait?300:(alternate?150:50));if(!powerWait)digitalWrite(PIN_RST,LOW);report("[RUN] LCD reset/init");}
+void startInit(bool powerWait=false,bool powerBacklight=false){cancel(false);headerHeight=0;linkResult=LINK_UNKNOWN;lastFrameUs=0;benchDone=0;benchTotal=0;autoBacklight=powerBacklight;initialized=false;job=powerWait?POWER_WAIT:RESET_LOW;due=millis()+(powerWait?300:(alternate?150:50));if(!powerWait)digitalWrite(PIN_RST,LOW);report("[RUN] LCD reset/init");}
 void registers(){
  // Conservative DCS-only experimental profiles: no guessed vendor power voltages.
  if(controller!=0){reg(0x36,{madctl});reg(0x3a,{pixelFormat});cmd(0x11);return;}
@@ -244,8 +255,8 @@ void tick(){
  case CLEAR:if(strip()){cmd(0x29);job=DISPLAY_WAIT;due=millis()+100;}break;
  case DISPLAY_WAIT:if(ready()){initialized=true;if(autoBacklight&&!pwmDuringInit)pwmQ2(inverted?startupLowDuty:100-startupLowDuty);report("[OK] Init commands sent");diagnosticScreen();}break;
  case COLOR:if(strip()){report("[TX] Frame complete 100%");job=HOLD;due=millis()+900;}else if(col==0&&row>0&&row%(H/4)==0){char msg[48];snprintf(msg,sizeof(msg),"[TX] Frame %u%%",unsigned(row)*100/H);report(msg);}break;
- case HOLD:if(ready()){if(++frame<5)startColor();else if(repeat){frame=0;startColor();}else{job=PATTERN;drawing=0;region=0;patternRegion();report("[TX] Test pattern");}}break;
- case PATTERN:if(strip()){if(drawing==8){completeComposite();break;}if(!drawing&&++region<16)patternRegion();else{job=IDLE;report("[OK] Raster sent; visually verify LCD");}}break;
+ case HOLD:if(ready()){if(++frame<5)startColor();else if(repeat){frame=0;startColor();}else{nextComposite();report("[TX] Test pattern");}}break;
+ case PATTERN:if(strip()){if(drawing==9&&compositeHeaderPhase){beginPattern();break;}if(drawing==8){completeComposite();break;}if(!drawing&&++region<16)patternRegion();else{job=IDLE;report("[OK] Raster sent; visually verify LCD");}}break;
  case PROBE:if(ready()){if(probeEdges>=30){busStart();job=IDLE;report("[OK] Probe done; send r");}else{digitalWrite(probePin,(probeEdges++%2)==0?HIGH:LOW);due=millis()+100;}}break;
  }
 }
@@ -277,7 +288,7 @@ void powerOff(){
 }
 void factorySettings(){
  cancel(false);releaseQ2();pinMode(PIN_Q4,INPUT);q4=-1;initialized=false;
- hz=1000000;mode=SPI_MODE0;misoEnabled=true;setBus(false);nativeW=240;nativeH=400;madctl=0x48;geometry();
+ hz=1000000;mode=SPI_MODE0;misoEnabled=true;setBus(false);nativeW=240;nativeH=400;madctl=0xc0;geometry();
  controller=1;alternate=false;csStyle=0;frameStyle=1;pixelFormat=0x55;offsetX=offsetY=0;
  startupLowDuty=75;inverted=true;q4ActiveHigh=true;pwmHz=1000;pwmDuringInit=true;autoStart=true;heartbeat=false;overlay=true;lastFrameUs=0;benchDone=0;benchTotal=0;
  Serial.println("[OK] RAM defaults restored; Q2/Q4 Hi-Z; send power");
@@ -294,7 +305,7 @@ void status(){
  Serial.printf("GPIO8 RESET=%d GPIO9 DC=%d GPIO10 CS=%d GPIO11 MOSI=%d GPIO12 SCK=%d\n",digitalRead(8),digitalRead(9),digitalRead(10),digitalRead(11),digitalRead(12));
 }
 void help(){Serial.println(
-"=== LUMI LCD DIAGNOSTICS v0.6.6 ===\n"
+"=== LUMI LCD DIAGNOSTICS v0.6.7 ===\n"
 "1. LCD: r reset/init | t/test | loop | stop | u0/u1 | on/off | inv0/inv1 | mad XX\n"
 "2. SPI: slow=100kHz | 1/5/a/b/c=1/5/10/20/40MHz | m0..m3\n"
 "3. GPIO: g8..g12 probe | status | start0/start1 verified Q4 then init\n"
@@ -359,11 +370,11 @@ void execute(String s){
    // res specifies logical dimensions in current orientation.
    nw=(m&0x20)?h:w;nh=(m&0x20)?w:h;
   }else if(s.startsWith("rot ")){
-   String v=s.substring(4);if(v=="0")m=0x48;else if(v=="90")m=0x28;else if(v=="180")m=0x88;else if(v=="270")m=0xe8;else{Serial.println("[ERR] rot 0/90/180/270");return;}
+   String v=s.substring(4);if(v=="0")m=controller==1?0xc0:0x48;else if(v=="90")m=controller==1?0x60:0x28;else if(v=="180")m=controller==1?0x00:0x88;else if(v=="270")m=controller==1?0xa0:0xe8;else{Serial.println("[ERR] rot 0/90/180/270");return;}
   }else{
    String v=s.substring(8);
    if(v=="ili9341"){c=0;nw=240;nh=320;f=0x55;}
-   else if(v=="ili9327"){c=1;nw=240;nh=400;f=0x55;}
+   else if(v=="ili9327"){c=1;nw=240;nh=400;f=0x55;m=0xc0;}
    else if(v=="st7789"){c=2;nw=240;nh=320;f=0x55;}
    else if(v=="ili9488"){c=3;nw=320;nh=480;f=0x66;}
    else{Serial.println("[ERR] unknown profile");return;}
@@ -376,6 +387,7 @@ void execute(String s){
  if(s=="columns"||s=="bounds"||s.startsWith("rect ")){
   int x=0,y=0,w=W,h=H;char extra;
   if(s.startsWith("rect ")&&(sscanf(s.c_str()+5,"%d %d %d %d %c",&x,&y,&w,&h,&extra)!=4||x<0||y<0||x>=W||y>=H||w<=0||h<=0||w>W-x||h>H-y)){Serial.println("[ERR] rect X Y W H outside logical canvas");return;}
+  if(!s.startsWith("rect ")&&overlay){y=headerHeight;h=H-y;}else if(s.startsWith("rect ")&&overlay&&y<headerHeight){Serial.println("[ERR] rect overlaps overlay; use overlay0 first");return;}
   cancel(false);drawing=s=="columns"?6:s=="bounds"?7:0;job=PATTERN;region=15;area(x,y,w,h,0xffff);
   Serial.printf("[ACK] GRAM window %u,%u .. %u,%u\n",unsigned(x)+offsetX,unsigned(y)+offsetY,unsigned(x+w-1)+offsetX,unsigned(y+h-1)+offsetY);return;
  }
@@ -397,7 +409,7 @@ void execute(String s){
    while(at<int(s.length())){int end=s.indexOf(' ',at);if(end<0)end=s.length();String tok=s.substring(at,end);if(!hexByte(tok)||n>=sizeof(bytes)){Serial.println("[ERR] raw XX [YY ...]");return;}bytes[n++]=strtoul(tok.c_str(),nullptr,16);at=end+1;while(at<int(s.length())&&s[at]==' ')++at;}
    if(!n)return;cancel(false);Serial.println("[ACK] Raw LCD command");if(csStyle==0){cmd(bytes[0]);for(unsigned i=1;i<n;i++)data8(bytes[i]);}else{beginWrite(false);tx(bytes[0]);digitalWrite(PIN_DC,HIGH);for(unsigned i=1;i<n;i++)tx(bytes[i]);endWrite();}return;
   }
-  if(s.startsWith("fill ")){String h=s.substring(5);bool valid=h.length()==6;for(unsigned i=0;i<h.length();i++)if(!isxdigit(h[i]))valid=false;if(!valid){Serial.println("[ERR] fill RRGGBB");return;}uint32_t v=strtoul(h.c_str(),nullptr,16);cancel(false);drawing=0;job=PATTERN;region=15;area(0,0,W,H,((v>>8)&0xf800)|((v>>5)&0x07e0)|((v>>3)&0x1f));Serial.println("[ACK] Fill started");return;}
+  if(s.startsWith("fill ")){String h=s.substring(5);bool valid=h.length()==6;for(unsigned i=0;i<h.length();i++)if(!isxdigit(h[i]))valid=false;if(!valid){Serial.println("[ERR] fill RRGGBB");return;}uint32_t v=strtoul(h.c_str(),nullptr,16);cancel(false);drawing=0;job=PATTERN;region=15;uint16_t top=overlay?headerHeight:0;area(0,top,W,H-top,((v>>8)&0xf800)|((v>>5)&0x07e0)|((v>>3)&0x1f));Serial.println("[ACK] Fill started");return;}
   cancel(false);Serial.println("[ACK]");
   if(s=="legacy"){hz=1000000;mode=SPI_MODE0;setBus(false);csStyle=0;frameStyle=1;pixelFormat=0x55;madctl=0x48;nativeW=240;nativeH=320;controller=0;geometry();offsetX=offsetY=0;alternate=false;initialized=false;Serial.println("[OK] LUMI legacy profile; send r");}
   else if(s=="hw"||s=="soft"){setBus(s=="soft");initialized=false;}
@@ -405,7 +417,7 @@ void execute(String s){
   else if(s.startsWith("frame")){frameStyle=s[5]-'0';}
   else if(s=="fmt565"||s=="fmt666"){pixelFormat=s=="fmt565"?0x55:0x66;reg(0x3a,{pixelFormat});}
   else if(s=="power"){powerOn();}
-  else{drawing=s=="grid"?1:s=="zones"?2:s=="gradient"?3:s=="checker"?4:5;job=PATTERN;region=0;patternRegion();}
+  else{drawing=s=="grid"?1:s=="zones"?2:s=="gradient"?3:s=="checker"?4:5;job=PATTERN;region=15;uint16_t top=overlay?headerHeight:0;area(0,top,W,H-top,0);}
   return;
  }
  bool freq=s=="slow"||s=="1"||s=="5"||s=="a"||s=="b"||s=="c";
@@ -455,7 +467,7 @@ void serialTick(){
 }
 void setup(){
  pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);Serial.begin(115200);busStart();line.reserve(65);
- Serial.println("\nLUMI LCD TEST v0.6.6 | Q2/Q4 Hi-Z at boot");
+ Serial.println("\nLUMI LCD TEST v0.6.7 | Q2/Q4 Hi-Z at boot");
 #if defined(LUMI_TARGET_N32R16)
  Serial.println("TARGET N32R16 | OPI flash / OPI PSRAM");
 #elif defined(LUMI_TARGET_N16R8)
