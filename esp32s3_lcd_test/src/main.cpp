@@ -2,6 +2,8 @@
 #include <SPI.h>
 #include <initializer_list>
 constexpr int PIN_MOSI=11, PIN_SCK=12, PIN_CS=10, PIN_DC=9, PIN_RST=8;
+constexpr int PIN_Q2=13, PIN_Q4=14, PWM_CH=0;
+bool pwmAttached=false, inverted=false;
 constexpr uint16_t W=240,H=320;
 SPIClass lcd(FSPI);
 uint32_t hz=1000000;
@@ -29,5 +31,36 @@ void initLcd(){
 }
 void pattern(){constexpr uint16_t colors[]={0xf800,0x07e0,0x001f,0xffff,0x0000,0xffe0,0xf81f,0x07ff};for(int i=0;i<8;i++)rect(i*30,0,30,H,colors[i]);rect(0,0,W,2,0xffff);rect(0,H-2,W,2,0xffff);rect(0,0,2,H,0xffff);rect(W-2,0,2,H,0xffff);rect(0,0,12,12,0xf800);rect(W-12,0,12,12,0x07e0);rect(0,H-12,12,12,0x001f);rect(W-12,H-12,12,12,0xffff);}
 void test(){const uint16_t colors[]={0xf800,0x07e0,0x001f,0xffff,0x0000};const char* names[]={"RED","GREEN","BLUE","WHITE","BLACK"};for(int i=0;i<5;i++){Serial.printf("[TX] %s @ %lu Hz\n",names[i],(unsigned long)hz);fill(colors[i]);delay(900);}pattern();Serial.println("[TX] Pattern sent; visually verify display (no MISO).");}
-void setup(){Serial.begin(115200);delay(1000);pinMode(PIN_CS,OUTPUT);digitalWrite(PIN_CS,HIGH);pinMode(PIN_DC,OUTPUT);digitalWrite(PIN_DC,HIGH);pinMode(PIN_RST,OUTPUT);digitalWrite(PIN_RST,HIGH);lcd.begin(PIN_SCK,-1,PIN_MOSI,PIN_CS);Serial.println("LUMI LCD TEST | SCK12 MOSI11 CS10 DC9 RST8 | BL not connected");Serial.println("Commands: t=test, r=reset/init, 1=1MHz, 5=5MHz, a=10MHz, b=20MHz, c=40MHz");initLcd();test();}
-void loop(){if(Serial.available()){switch(Serial.read()){case 't':test();break;case 'r':initLcd();test();break;case '1':hz=1000000;test();break;case '5':hz=5000000;test();break;case 'a':hz=10000000;test();break;case 'b':hz=20000000;test();break;case 'c':hz=40000000;test();break;default:break;}}delay(10);}
+// Raw transistor control only; never connect GPIO directly to J8.10/11.
+void releaseQ2(){if(pwmAttached){ledcDetachPin(PIN_Q2);pwmAttached=false;}pinMode(PIN_Q2,INPUT);}
+void rawQ2(int level){releaseQ2();digitalWrite(PIN_Q2,level);pinMode(PIN_Q2,OUTPUT);}
+void rawQ4(int level){digitalWrite(PIN_Q4,level);pinMode(PIN_Q4,OUTPUT);}
+void pwmQ2(int percent){
+ if(!pwmAttached){ledcSetup(PWM_CH,1000,8);ledcWrite(PWM_CH,inverted?255:0);ledcAttachPin(PIN_Q2,PWM_CH);pwmAttached=true;}
+ unsigned duty=(percent*255+50)/100;
+ ledcWrite(PWM_CH,inverted?255-duty:duty);
+ Serial.printf("Q2 requested PWM=%d%% inverted=%d\n",percent,inverted);
+}
+void help(){Serial.println("t test | r reset/init | 1/5/a/b/c SPI MHz | q0/q1/qz Q4 low/high/Hi-Z | w0/w1/wz Q2 low/high/Hi-Z | p0..p100 Q2 PWM | i invert PWM (releases Q2) | z release both | ? help");}
+void setup(){
+ pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);
+ Serial.begin(115200);delay(1000);
+ pinMode(PIN_CS,OUTPUT);digitalWrite(PIN_CS,HIGH);pinMode(PIN_DC,OUTPUT);digitalWrite(PIN_DC,HIGH);pinMode(PIN_RST,OUTPUT);digitalWrite(PIN_RST,HIGH);
+ lcd.begin(PIN_SCK,-1,PIN_MOSI,PIN_CS);
+ Serial.println("LUMI LCD TEST v0.2 | Q2 GPIO13/Q4 GPIO14 Hi-Z at boot");
+ help();initLcd();test();
+}
+void execute(String s){
+ s.trim();
+ if(s=="t")test();else if(s=="r"){initLcd();test();}
+ else if(s=="1"||s=="5"||s=="a"||s=="b"||s=="c"){hz=s=="1"?1000000:s=="5"?5000000:s=="a"?10000000:s=="b"?20000000:40000000;test();}
+ else if(s=="q0")rawQ4(LOW);else if(s=="q1")rawQ4(HIGH);else if(s=="qz")pinMode(PIN_Q4,INPUT);
+ else if(s=="w0")rawQ2(LOW);else if(s=="w1")rawQ2(HIGH);else if(s=="wz")releaseQ2();
+ else if(s=="z"){releaseQ2();pinMode(PIN_Q4,INPUT);}
+ else if(s=="i"){releaseQ2();inverted=!inverted;Serial.printf("PWM inverted=%d; Q2 released\n",inverted);}
+ else if(s.startsWith("p")&&s.length()>=2&&s.length()<=4){
+   bool valid=true;for(unsigned i=1;i<s.length();i++)if(s[i]<'0'||s[i]>'9')valid=false;
+   int n=s.substring(1).toInt();if(valid&&n<=100)pwmQ2(n);else Serial.println("Invalid PWM");
+ }else if(s=="?")help();else if(s.length())Serial.println("Unknown command; ? for help");
+}
+void loop(){static String line;while(Serial.available()){char c=Serial.read();if(c=='\r'||c=='\n'){if(line.length()){execute(line);line="";}}else if(line.length()<20)line+=c;else line="";}delay(10);}

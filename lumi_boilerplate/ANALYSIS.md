@@ -37,8 +37,7 @@ pins 67, 64, 65, 68 and 66 respectively. J8.1 is ground; J8.11 and J8.12
 measure 3.3 V. J8.6 measures approximately 10 kΩ to ground.
 The earlier reported connection of J8.7 to MCU pin 38 was corrected:
 no connection was found. These measurements supplement the firmware
-reconstruction; they do not establish the backlight circuit or the functions
-of J8.8–10. See [PINOUT.md](PINOUT.md#lcd-connector-j8-12-contact-fpc)
+reconstruction. Follow-up owner tracing links J8.11 via Q2 to MCU package pin 60 (PE9, recovered backlight PWM) and J8.10 via Q4 to package pin 63 (PE10). The earlier 3.3 V reading on J8.11 is a node voltage, not proof of a fixed supply. Q4 function, transistor polarity/topology and J8.8–9 remain unverified. See [PINOUT.md](PINOUT.md#lcd-connector-j8-12-contact-fpc)
 for the current connector map and confidence notes.
 
 ## Limitations

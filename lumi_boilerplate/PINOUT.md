@@ -30,22 +30,18 @@ the recovered firmware GPIO map for STM32F730Z8T6 (LQFP144):
 | 7 | — | — | No connection found; NC candidate |
 | 8 | — | — | Unknown |
 | 9 | — | — | Unknown |
-| 10 | — | — | Unknown |
-| 11 | — | — | 3.3 V measured |
+| 10 | 63 (via Q4) | PE10 | Q4 switched node; role/polarity unknown |
+| 11 | 60 (via Q2) | PE9 | Q2 switched node; 3.3 V previously measured; backlight candidate |
 | 12 | — | — | 3.3 V measured |
 
 The package-pin measurements are owner-reported; GPIO/function assignments
 are correlated with the recovered firmware. The earlier J8.7-to-MCU-pin-38
 measurement was withdrawn and must not be used as a ground assignment.
-Pins 7–10 (group A) may be unused, but this is not established.
+Pins 7–9 may be unused, but this is not established; pin 10 is connected via Q4.
 Pin 1 is at the lower end in the supplied component-side photo, inferred
 from the white PCB dot; verify connector orientation before wiring.
 
-PE9 (TIM1_CH1, AF1) controls backlight PWM in firmware, but its physical
-connection to J8 and the LED power/driver topology remain unknown.
-The two measured 3.3 V contacts are not proof of their individual supply
-roles. Do not drive unknown contacts or connect a bare LED directly to a GPIO.
-Disconnect the original MCU outputs before driving the LCD externally.
+Owner-reported follow-up tracing links J8.11 via Q2 to MCU pin 60 and J8.10 via Q4 to MCU pin 63. PE9 (TIM1_CH1, AF1) is the recovered backlight PWM signal; PE10/Q4 function is not confirmed. The transistor topology, active polarity and supply roles remain unknown. For ESP32-S3 testing use GPIO13 at the isolated Q2 control input and GPIO14 at the isolated Q4 control input, not directly at J8.11/10. Retain the original driver circuits and verify voltage/current limits. Disconnect original MCU outputs before driving externally. See [ESP32-S3 test](../esp32s3_lcd_test/README.md).
 
 ## Storage and mixed-signal
 
