@@ -18,7 +18,7 @@ alternate 256 KiB slots.
 
 ## Display reconstruction (historical STM32 evidence)
 
-The active application contains an ILI9341-style command sequence: 2A/2B address windows, 2C RAM write, a 153600-byte RGB565 clear, MADCTL 48 and COLMOD 55, power/gamma tables, reset, sleep-out and display-on. The reconstructed driver is [src/ili9341.c](src/ili9341.c). These facts establish the software command path, not physical silicon identity or native panel geometry. Later ESP32 bench observations favor the ILI9327 240x400 profile. The owner confirmed no MISO on the flex. See [canonical LCD reference](../docs/LCD.md) for all wiring, initialization and current measurements.
+The active application contains an ILI9341-style command sequence: 2A/2B address windows, 2C RAM write, a 153600-byte RGB565 clear, MADCTL 48 and COLMOD 55, power/gamma tables, reset, sleep-out and display-on. The reconstructed driver is [src/ili9341.c](src/ili9341.c). These facts establish the software command path, not physical silicon identity or native panel geometry. Later ESP32 bench observations favor the ILI9327 profile. The owner confirms physical resolution 400x240 (landscape); prior tests used a 240x400 logical portrait canvas. The owner confirmed no MISO on the flex. See [canonical LCD reference](../docs/LCD.md) for all wiring, initialization and current measurements.
 
 ## Limitations
 

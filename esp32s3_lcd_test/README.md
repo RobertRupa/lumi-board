@@ -2,7 +2,9 @@
 
 Read the [canonical LCD hardware and initialization reference](../docs/LCD.md) before wiring. It contains the only current J8 map, Q2/Q4 electrical precautions, initialization sequence and measured software benchmarks.
 
-The current working profile is ILI9327 240x400 RGB565, MADCTL C0, requested 40 MHz SPI mode 0, Q2 active LOW PWM 75% at 1 kHz, Q4 HIGH. Controller ID is not confirmed. **The LCD flex has no MISO/SDO output. Leave GPIO7 disconnected.** Existing v0.6.8 still enables optional readback at boot; use `miso0` then `power` to avoid it during the session. A failed read is expected and does not indicate MOSI failure. No application NVS settings; all changes are volatile.
+Physical LCD resolution is **400x240 (landscape, owner-confirmed)**. Existing firmware compiles with ILI9327 240x400 logical portrait canvas, RGB565, MADCTL C0, requested 40 MHz SPI mode 0, Q2 active LOW PWM 75% at 1 kHz, Q4 HIGH. Controller ID is not confirmed. **The LCD flex has no MISO/SDO output. Leave GPIO7 disconnected.** Existing v0.6.8 still enables optional readback at boot; use `miso0` then `power` to avoid it during the session. A failed read is expected and does not indicate MOSI failure. No application NVS settings; all changes are volatile.
+
+For landscape addressing, send `rot 90` then `r` (MADCTL 60); `rot 270` then `r` selects the opposite orientation (MADCTL A0). Verify visual orientation on the panel. This documentation update does not alter compiled defaults.
 
 ## Build and flash
 
