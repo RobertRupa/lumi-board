@@ -26,6 +26,41 @@ The recovered reset/init sequence includes `0xCB`, `0xCF`, `0xE8`, `0xEA`,
 display-on commands. The demo clears the panel and displays three RGB test
 bands.
 
+## LCD connector J8 (12-contact FPC)
+
+Board measurements reported by the project owner, 2026-12-06, combined with
+the recovered firmware GPIO map for STM32F730Z8T6 (LQFP144):
+
+| J8 pin | MCU package pin | GPIO | Function / observation |
+|---:|---:|---|---|
+| 1 | — | — | GND (measured) |
+| 2 | 67 | PE14 | SPI4 MOSI |
+| 3 | 64 | PE11 | LCD D/C |
+| 4 | 65 | PE12 | SPI4 SCK |
+| 5 | 68 | PE15 | LCD CS, active low |
+| 6 | 66 | PE13 | LCD RESET, active low; approximately 10 kΩ to GND measured |
+| 7 | — | — | No connection found; NC candidate |
+| 8 | — | — | Unknown |
+| 9 | — | — | Unknown |
+| 10 | — | — | Unknown |
+| 11 | — | — | 3.3 V measured |
+| 12 | — | — | 3.3 V measured |
+
+The package-pin measurements are owner-reported; GPIO/function assignments
+are correlated with the recovered firmware. The earlier J8.7-to-MCU-pin-38
+measurement was withdrawn and must not be used as a ground assignment.
+Pins 7–10 (group A) may be unused, but this is not established.
+Pin 1 is at the lower end in the supplied component-side photo, inferred
+from the white PCB dot; verify connector orientation before wiring.
+
+PE9 (TIM1_CH1, AF1) controls backlight PWM in firmware, but its physical
+connection to J8 and the LED power/driver topology remain unknown.
+The two measured 3.3 V contacts are not proof of their individual supply
+roles. Do not drive unknown contacts or connect a bare LED directly to a GPIO.
+Disconnect the original MCU outputs before driving the LCD externally.
+
+See [PINOUT.md](PINOUT.md) for the full hardware map.
+
 ## Recovered peripheral map
 
 | Peripheral | Pins / settings | Confidence |
