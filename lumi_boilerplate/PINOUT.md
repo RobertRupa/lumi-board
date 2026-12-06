@@ -86,3 +86,20 @@ Q2 GPIO13 control LOW (w0) activates backlight, PWM works. Q4 GPIO14 control LOW
 
 ## v0.6.1 PWM-dependent white screen (owner report)
 Owner reports that without changing PWM to e.g. p75, the screen stays white. The exact duty/polarity in the observation is not measured. In v0.5 the default p75 produced approximately 75% HIGH / 25% LOW at GPIO13; v0.6 inverted the logical duty convention. To reproduce the earlier waveform, v0.6.1 explicit power defaults to 25% LOW / 75% HIGH, 1 kHz, before LCD reset. Boot remains Hi-Z. Use high 75 or low 25 for polarity-independent reproduction, low 75 for the opposite comparison, bootlow 75 to change the next power sequence, before/after to choose PWM timing, pwmhz 1000 to configure frequency (100..20000 Hz). pN retains active-low logical duty by default; logs report physical HIGH/LOW counts. PWM and raw Q2 commands no longer cancel ongoing LCD jobs. Changes are volatile. White screen dependency is an observation, not proof of correct GRAM/SPI or Q2 circuit function. Verify driver isolation, voltage, and current; measure LCD supply and RESET under constant LOW versus PWM. No automatic power-up at boot.
+
+
+## v0.6.2 verified control combination and NVS
+Owner reports hb0, legacy, p75, q1 makes image appear; v0.6.1 power makes it disappear. Default Q2 active LOW (logical p75 = approximately 75% LOW / 25% HIGH at 1 kHz), Q4 active HIGH. Exact electrical function and actual valid pixel output remain unverified. Default power sequence applies PWM first, then Q4 HIGH, waits 300 ms, resets and initializes LCD. The prior 25% LOW default is superseded. No automatic power-up without explicit persisted opt-in.
+
+| Command | Function |
+|---|---|
+| power | Apply configured PWM then active Q4, reset/init/test |
+| poweroff | Stop job and drive configured inactive Q2/Q4 levels |
+| q2low / q2high | Logical Q2 polarity, release Q2 first |
+| q4low / q4high | Logical Q4 polarity, release Q4 first |
+| bootlow 75 | Physical startup LOW duty (independent of polarity) |
+| auto1 / auto0 | Enable/disable next boot autostart; save required |
+| save | Persist startup duty, frequency, polarity, timing, autostart and SPI/GRAM settings |
+| factory | Clear only this firmware NVS configuration, restore RAM defaults and release Q2/Q4 |
+
+NVS uses one versioned, validated record in namespace lumi-lcd. Missing/invalid record falls back to defaults. Saved autostart starts after a 5-second cancel window; stop or auto0 cancels pending start. No automatic save. pN changes live PWM only; set bootlow N before save to change startup physical duty. Raw q0/q1 and w0/w1 unchanged. Polarity changes release associated pin and require explicit power command. The optional after mode deliberately delays PWM until init, for comparison only. Retain isolated original transistor circuits. No MISO; visible image alone is not proof of correct pixels. Test fill FF0000/00FF00/0000FF.

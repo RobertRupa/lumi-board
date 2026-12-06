@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <SPI.h>
+#include <Preferences.h>
 #include <initializer_list>
 #include <ctype.h>
 #include <stdlib.h>
@@ -15,8 +16,10 @@ bool software=false, transaction=false;
 uint8_t csStyle=0, frameStyle=1, pixelFormat=0x55, drawing=0;
 uint16_t offsetX=0,offsetY=0;
 bool autoBacklight=false;
-// v0.5 p75 with default non-inverted PWM meant 75% HIGH, 25% LOW.
-int startupLowDuty=25;
+// v0.6.1 p75 + q1 is the owner-observed working combination.
+int startupLowDuty=75;
+bool q4ActiveHigh=true, autoStart=false, autoPending=false;
+uint32_t autoDue=0;
 uint32_t pwmHz=1000;
 bool pwmDuringInit=true;
 void pwmQ2(int percent);
@@ -75,7 +78,7 @@ void busStart(){pinMode(PIN_CS,OUTPUT);digitalWrite(PIN_CS,HIGH);pinMode(PIN_DC,
 }
 void setBus(bool soft){endWrite();if(!software)lcd.end();software=soft;busStart();}
 void cancel(bool announce=true){
- endWrite();autoBacklight=false;
+ endWrite();autoBacklight=false;autoPending=false;
  if(job==PROBE){busStart();initialized=false;}
  if(job>=POWER_WAIT&&job<=DISPLAY_WAIT){digitalWrite(PIN_RST,HIGH);initialized=false;}
  job=IDLE;repeat=false;digitalWrite(PIN_CS,HIGH);
@@ -160,25 +163,72 @@ void pwmQ2(int percent){
  Serial.printf("[OK] Q2 PWM request=%d%% HIGH=%u/255 LOW=%u/255 freq=%lu Hz inverted=%d\n",percent,inverted?255-duty:duty,inverted?duty:255-duty,(unsigned long)pwmHz,inverted);
 }
 
+// One versioned NVS record; explicit save only, no periodic writes.
+struct Settings {
+ uint32_t magic, spiHz, pwmFrequency;
+ uint16_t x,y;
+ uint8_t lowDuty, q2Inverted, q4High, automatic, beforeInit, soft, spiMode, cs, frame, format, orientation, alt;
+};
+constexpr uint32_t CONFIG_MAGIC=0x4c060200;
+Settings snapshot(){
+ return {CONFIG_MAGIC,hz,pwmHz,offsetX,offsetY,uint8_t(startupLowDuty),uint8_t(inverted),uint8_t(q4ActiveHigh),uint8_t(autoStart),uint8_t(pwmDuringInit),uint8_t(software),mode,csStyle,frameStyle,pixelFormat,madctl,uint8_t(alternate)};
+}
+Settings defaults(){return {CONFIG_MAGIC,1000000,1000,0,0,75,1,1,0,1,0,SPI_MODE0,0,1,0x55,0x48,0};}
+bool validSettings(const Settings& c){
+ return c.magic==CONFIG_MAGIC&&c.spiHz>=100000&&c.spiHz<=40000000&&c.pwmFrequency>=100&&c.pwmFrequency<=20000&&c.lowDuty<=100&&c.q2Inverted<=1&&c.q4High<=1&&c.automatic<=1&&c.beforeInit<=1&&c.soft<=1&&(c.spiMode==SPI_MODE0||c.spiMode==SPI_MODE1||c.spiMode==SPI_MODE2||c.spiMode==SPI_MODE3)&&c.cs<=2&&c.frame<=2&&(c.format==0x55||c.format==0x66)&&c.alt<=1&&uint32_t(c.x)+((c.orientation&0x20)?320:240)<=1024&&uint32_t(c.y)+((c.orientation&0x20)?240:320)<=1024;
+}
+void applySettings(const Settings& c){
+ hz=c.spiHz;pwmHz=c.pwmFrequency;offsetX=c.x;offsetY=c.y;startupLowDuty=c.lowDuty;inverted=c.q2Inverted;q4ActiveHigh=c.q4High;autoStart=c.automatic;pwmDuringInit=c.beforeInit;software=c.soft;mode=c.spiMode;csStyle=c.cs;frameStyle=c.frame;pixelFormat=c.format;madctl=c.orientation;alternate=c.alt;W=(madctl&0x20)?320:240;H=(madctl&0x20)?240:320;
+}
+bool loadSettings(){
+ Preferences p;if(!p.begin("lumi-lcd",true))return false;
+ Settings c{};bool ok=p.getBytesLength("cfg")==sizeof(c)&&p.getBytes("cfg",&c,sizeof(c))==sizeof(c)&&validSettings(c);p.end();if(ok)applySettings(c);return ok;
+}
+bool saveSettings(){
+ Settings c=snapshot();if(!validSettings(c))return false;
+ Preferences p;if(!p.begin("lumi-lcd",false))return false;
+ bool ok=p.putBytes("cfg",&c,sizeof(c))==sizeof(c);p.end();return ok;
+}
+void powerOn(){
+ cancel(false);
+ // Preserve verified physical waveform; PWM is established before Q4 is asserted.
+ if(pwmDuringInit)pwmQ2(inverted?startupLowDuty:100-startupLowDuty);
+ else rawQ2(inverted?HIGH:LOW);
+ rawQ4(q4ActiveHigh?HIGH:LOW);
+ Serial.printf("[RUN] Power: Q4=%s startup LOW=%d%%\n",q4ActiveHigh?"HIGH":"LOW",startupLowDuty);
+ startInit(true,true);
+}
+void powerOff(){
+ cancel(false);rawQ2(inverted?HIGH:LOW);rawQ4(q4ActiveHigh?LOW:HIGH);initialized=false;
+ Serial.println("[OK] Power inactive (commanded levels only)");
+}
+void factorySettings(){
+ cancel(false);releaseQ2();pinMode(PIN_Q4,INPUT);q4=-1;initialized=false;
+ if(!software)lcd.end();applySettings(defaults());busStart();
+ Preferences p;bool ok=p.begin("lumi-lcd",false);
+ if(ok){ok=!p.isKey("cfg")||p.remove("cfg");p.end();}
+ Serial.println(ok?"[OK] Factory defaults; NVS cleared; Q2/Q4 Hi-Z":"[ERR] RAM defaults restored but NVS erase failed");
+}
 void status(){
  Serial.printf("SPI=%lu Hz MODE=%u MADCTL=%02X PROFILE=%s LCD=%ux%u\n",(unsigned long)hz,mode,madctl,alternate?"alternate":"LUMI",W,H);
  Serial.printf("BUS=%s CS=%u FRAME=%u PIXEL=%02X OFFSET=%u,%u\n",software?"SOFT":"HW",csStyle,frameStyle,pixelFormat,offsetX,offsetY);
  Serial.printf("JOB=%d INIT_SENT=%d REPEAT=%d ROW=%u/%u HEAP=%lu\n",job,initialized,repeat,row,rh,(unsigned long)ESP.getFreeHeap());
  Serial.printf("Q2=%s PWM=%d%% inverted=%d Q4=%s (commanded states)\n",q2==-2?"PWM":q2==-1?"HI-Z":q2?"HIGH":"LOW",pwm,inverted,q4==-1?"HI-Z":q4?"HIGH":"LOW");
- Serial.printf("POWER startup LOW=%d%% PWM=%lu Hz timing=%s\n",startupLowDuty,(unsigned long)pwmHz,pwmDuringInit?"before reset":"after init");
+ Serial.printf("POWER startup LOW=%d%% PWM=%lu Hz timing=%s Q2_ACTIVE=%s Q4_ACTIVE=%s AUTOSTART=%d pending=%d\n",startupLowDuty,(unsigned long)pwmHz,pwmDuringInit?"before reset":"after init",inverted?"LOW":"HIGH",q4ActiveHigh?"HIGH":"LOW",autoStart,autoPending);
  Serial.printf("GPIO8 RESET=%d GPIO9 DC=%d GPIO10 CS=%d GPIO11 MOSI=%d GPIO12 SCK=%d\n",digitalRead(8),digitalRead(9),digitalRead(10),digitalRead(11),digitalRead(12));
 }
 void help(){Serial.println(
-"=== LUMI LCD DIAGNOSTICS v0.6.1 ===\n"
+"=== LUMI LCD DIAGNOSTICS v0.6.2 ===\n"
 "1. LCD: r reset/init | t/test | loop | stop | u0/u1 | on/off | inv0/inv1 | mad XX\n"
 "2. SPI: slow=100kHz | 1/5/a/b/c=1/5/10/20/40MHz | m0..m3\n"
 "3. GPIO: g8..g12 probe | status | start0/start1 verified Q4 then init\n"
 "4. Power: q0/q1/qz | w0/w1/wz | p0..p100 | i invert PWM | z release both\n"
 "5. Bus: hw/soft | cs0/1/2 | frame0/1/2 | fmt565/fmt666 | offset X Y | legacy\n"
 "6. Patterns: grid/zones/gradient/checker/bars | fill RRGGBB | raw XX [YY ...] | power\n"
-"7. PWM: high N | low N | bootlow N | pwmhz N | before/after | power (default LOW 25%, HIGH 75%)\n"
-"8. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
-"Enter=execute, Backspace=edit, Up/Down=history. Q2/Q4 active LOW observed; power is explicit.");}
+"7. PWM: high N | low N | bootlow N | pwmhz N | before/after | power (default LOW 75%, HIGH 25%)\n"
+"8. Config: q2low/q2high | q4low/q4high | auto0/auto1 | save | factory | poweroff\n"
+"9. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
+"Enter=execute, Backspace=edit, Up/Down=history. Default Q2 LOW-active, Q4 HIGH-active; save is explicit.");}
 bool hexByte(const String& t){return t.length()==2&&isxdigit(t[0])&&isxdigit(t[1]);}
 void execute(String s){
  s.trim();if(!s.length())return;
@@ -189,6 +239,12 @@ void execute(String s){
  if(s=="hb0"||s=="hb1"){heartbeat=s=="hb1";Serial.println("[ACK] Heartbeat updated");return;}
  if(s=="echo0"||s=="echo1"){echo=s=="echo1";Serial.println("[ACK] Echo updated");return;}
  if(s=="stop"){Serial.println("[ACK]");cancel();return;}
+ if(s=="save"){Serial.println(saveSettings()?"[OK] NVS saved":"[ERR] NVS save failed");return;}
+ if(s=="factory"){factorySettings();return;}
+ if(s=="auto0"||s=="auto1"){autoStart=s=="auto1";autoPending=false;Serial.println("[ACK] Autostart updated; save to persist");return;}
+ if(s=="poweroff"){powerOff();return;}
+ if(s=="q2low"||s=="q2high"){cancel(false);releaseQ2();inverted=s=="q2low";Serial.println("[ACK] Q2 polarity updated; Q2 Hi-Z; save to persist");return;}
+ if(s=="q4low"||s=="q4high"){cancel(false);pinMode(PIN_Q4,INPUT);q4=-1;initialized=false;q4ActiveHigh=s=="q4high";Serial.println("[ACK] Q4 polarity updated; Q4 Hi-Z; save to persist");return;}
  if(s=="before"||s=="after"){pwmDuringInit=s=="before";Serial.println("[ACK] Power timing updated for next power command");return;}
  if(s.startsWith("high ")||s.startsWith("low ")||s.startsWith("bootlow ")||s.startsWith("pwmhz ")){
   int split=s.indexOf(' ');String arg=s.substring(split+1);bool valid=arg.length()>0&&arg.length()<=5;for(unsigned i=0;i<arg.length();i++)if(!isdigit(arg[i]))valid=false;
@@ -201,7 +257,7 @@ void execute(String s){
   return;
  }
  if(s=="legacy"||s=="hw"||s=="soft"||s=="fmt565"||s=="fmt666"||s=="power"||s=="grid"||s=="zones"||s=="gradient"||s=="checker"||s=="bars"||s=="cs0"||s=="cs1"||s=="cs2"||s=="frame0"||s=="frame1"||s=="frame2"||s.startsWith("offset ")||s.startsWith("raw ")||s.startsWith("fill ")){
-  if(s.startsWith("offset ")){int x,y;char extra;if(sscanf(s.c_str()+7,"%d %d %c",&x,&y,&extra)!=2||x<0||y<0||x+W>1024||y+H>1024){Serial.println("[ERR] offset bounds");return;}cancel(false);offsetX=x;offsetY=y;Serial.println("[ACK] Offset set; verify panel limits");return;}
+  if(s.startsWith("offset ")){int x,y;char extra;if(sscanf(s.c_str()+7,"%d %d %c",&x,&y,&extra)!=2||x<0||y<0||x>1024-W||y>1024-H){Serial.println("[ERR] offset bounds");return;}cancel(false);offsetX=x;offsetY=y;Serial.println("[ACK] Offset set; verify panel limits");return;}
   if(s.startsWith("raw ")){
    uint8_t bytes[21];unsigned n=0;int at=4;
    while(at<int(s.length())){int end=s.indexOf(' ',at);if(end<0)end=s.length();String tok=s.substring(at,end);if(!hexByte(tok)||n>=sizeof(bytes)){Serial.println("[ERR] raw XX [YY ...]");return;}bytes[n++]=strtoul(tok.c_str(),nullptr,16);at=end+1;while(at<int(s.length())&&s[at]==' ')++at;}
@@ -214,7 +270,7 @@ void execute(String s){
   else if(s.startsWith("cs")){csStyle=s[2]-'0';}
   else if(s.startsWith("frame")){frameStyle=s[5]-'0';}
   else if(s=="fmt565"||s=="fmt666"){pixelFormat=s=="fmt565"?0x55:0x66;reg(0x3a,{pixelFormat});}
-  else if(s=="power"){rawQ2(HIGH);rawQ4(LOW);if(pwmDuringInit)pwmQ2(inverted?startupLowDuty:100-startupLowDuty);startInit(true,true);}
+  else if(s=="power"){powerOn();}
   else{drawing=s=="grid"?1:s=="zones"?2:s=="gradient"?3:s=="checker"?4:5;job=PATTERN;region=0;patternRegion();}
   return;
  }
@@ -264,8 +320,8 @@ void serialTick(){
  }
 }
 void setup(){
- pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);Serial.begin(115200);busStart();line.reserve(65);
- Serial.println("\nLUMI LCD TEST v0.6.1 | Q2/Q4 Hi-Z at boot");
+ pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);Serial.begin(115200);bool loaded=loadSettings();busStart();line.reserve(65);
+ Serial.println("\nLUMI LCD TEST v0.6.2 | Q2/Q4 Hi-Z at boot");
 #if defined(LUMI_TARGET_N32R16)
  Serial.println("TARGET N32R16 | OPI flash / OPI PSRAM");
 #elif defined(LUMI_TARGET_N16R8)
@@ -274,6 +330,8 @@ void setup(){
  Serial.println("TARGET N8R8 | QIO flash / OPI PSRAM");
 #endif
  Serial.printf("Flash=%lu bytes PSRAM=%lu bytes\n",(unsigned long)ESP.getFlashChipSize(),(unsigned long)ESP.getPsramSize());
- help();status();Serial.println("Verify wiring; power = Q4 LOW + Q2 PWM -> reset/init (default HIGH 75%). No automatic init.");prompt();
+ Serial.println(loaded?"[OK] NVS configuration loaded":"[INFO] Factory configuration");
+ if(autoStart){autoPending=true;autoDue=millis()+5000;Serial.println("[WARN] Saved autostart in 5s; stop/auto0 cancels");}
+ help();status();Serial.println("Verify wiring; power = PWM then Q4 active then reset/init.");prompt();
 }
-void loop(){serialTick();tick();if(heartbeat&&millis()-lastHeartbeat>=5000){lastHeartbeat=millis();char msg[80];snprintf(msg,sizeof(msg),"[HB] uptime=%lus job=%d",(unsigned long)(millis()/1000),job);report(msg);}delay(1);}
+void loop(){serialTick();if(autoPending&&int32_t(millis()-autoDue)>=0){autoPending=false;powerOn();}tick();if(heartbeat&&millis()-lastHeartbeat>=5000){lastHeartbeat=millis();char msg[80];snprintf(msg,sizeof(msg),"[HB] uptime=%lus job=%d",(unsigned long)(millis()/1000),job);report(msg);}delay(1);}
