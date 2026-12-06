@@ -1,5 +1,7 @@
 #include <Arduino.h>
 #include <SPI.h>
+#include <driver/spi_master.h>
+#include <esp_heap_caps.h>
 #include <initializer_list>
 #include <ctype.h>
 #include <stdlib.h>
@@ -27,7 +29,20 @@ uint8_t mode=SPI_MODE0, madctl=0xc0;
 void geometry(){W=(madctl&0x20)?nativeH:nativeW;H=(madctl&0x20)?nativeW:nativeH;}
 bool alternate=false;
 SPIClass lcd(FSPI);
-uint32_t hz=1000000;
+uint32_t hz=40000000,readHz=2000000;
+bool dmaWanted=true,dmaActive=false,dmaFault=false,readPhase=false;
+spi_device_handle_t writeDev=nullptr,readDev=nullptr;
+uint32_t deviceHz=0,deviceReadHz=0;
+uint8_t deviceMode=0;
+int actualWriteKHz=0,actualReadKHz=0;
+constexpr size_t DMA_BYTES=16384, FB_PIXELS=480*480;
+uint8_t* dmaBuf[2]={nullptr,nullptr};
+uint16_t* fb[2]={nullptr,nullptr};
+unsigned fbIndex=0,dmaIndex=0;
+bool fbReady=false;
+uint32_t renderUs=0,transferUs=0,lastRenderUs=0,lastTransferUs=0;
+bool sweep=false;unsigned sweepIndex=0,sweepFrames=3;uint32_t sweepRestore=40000000;
+const uint32_t sweepHz[]={1000000,5000000,10000000,20000000,40000000,50000000,60000000,80000000};
 bool software=false, transaction=false;
 uint8_t csStyle=0, frameStyle=1, pixelFormat=0x55, drawing=0;
 uint16_t offsetX=0,offsetY=0;
@@ -43,13 +58,66 @@ void rawQ2(int level);void rawQ4(int level);
 // CS0: STM32-style command/data bytes individually framed; pixel payload streamed.
  // CS1: command+register parameters together, RAMWR separately.
  // CS2: command+register parameters and RAMWR+payload together.
+// IDF owns SPI2 exclusively in DMA mode; Arduino FSPI owns it only in fallback.
+bool allocateBuffers(){
+ for(unsigned i=0;i<2;i++){
+  if(!dmaBuf[i])dmaBuf[i]=(uint8_t*)heap_caps_malloc(DMA_BYTES,MALLOC_CAP_DMA|MALLOC_CAP_INTERNAL);
+  if(!fb[i])fb[i]=(uint16_t*)heap_caps_malloc(FB_PIXELS*sizeof(uint16_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+ }
+ return dmaBuf[0]&&dmaBuf[1]&&fb[0]&&fb[1];
+}
+void removeDevices(){
+ if(writeDev){spi_bus_remove_device(writeDev);writeDev=nullptr;}
+ if(readDev){spi_bus_remove_device(readDev);readDev=nullptr;}
+ deviceHz=deviceReadHz=0;
+}
+bool configureDevices(){
+ if(writeDev&&readDev&&deviceHz==hz&&deviceReadHz==readHz&&deviceMode==mode)return true;
+ removeDevices();spi_device_interface_config_t d{};
+ d.mode=mode==SPI_MODE1?1:mode==SPI_MODE2?2:mode==SPI_MODE3?3:0;
+ d.spics_io_num=-1;d.queue_size=2;d.clock_speed_hz=hz;
+ // No MISO sampling during write-only transfers; permit high TX clock.
+ d.flags=SPI_DEVICE_NO_DUMMY;
+ if(spi_bus_add_device(SPI2_HOST,&d,&writeDev)!=ESP_OK){removeDevices();return false;}
+ d.clock_speed_hz=readHz;d.flags=0;
+ if(spi_bus_add_device(SPI2_HOST,&d,&readDev)!=ESP_OK){removeDevices();return false;}
+ deviceHz=hz;deviceReadHz=readHz;deviceMode=mode;
+ actualWriteKHz=actualReadKHz=0;
+ // IDF 4.4 exposes the clock divider calculator, but not a portable measured
+ // SCK getter across Arduino releases; actual clock remains unmeasured.
+ return true;
+}
+bool startDma(){
+ if(!allocateBuffers())return false;
+ spi_bus_config_t b{};b.mosi_io_num=PIN_MOSI;b.miso_io_num=misoEnabled?PIN_MISO:-1;b.sclk_io_num=PIN_SCK;
+ b.quadwp_io_num=-1;b.quadhd_io_num=-1;b.max_transfer_sz=DMA_BYTES;
+ if(spi_bus_initialize(SPI2_HOST,&b,SPI_DMA_CH_AUTO)!=ESP_OK)return false;
+ dmaActive=true;
+ if(!configureDevices()){spi_bus_free(SPI2_HOST);dmaActive=false;return false;}
+ return true;
+}
+void stopHardware(){
+ if(dmaActive){removeDevices();spi_bus_free(SPI2_HOST);dmaActive=false;}
+ else lcd.end();
+}
 void beginWrite(bool data){
- if(!software)lcd.beginTransaction(SPISettings(hz,MSBFIRST,mode));
+ if(!software){
+  if(dmaActive){if(!configureDevices())dmaFault=true;}
+  else lcd.beginTransaction(SPISettings(readPhase?readHz:hz,MSBFIRST,mode));
+ }
  digitalWrite(PIN_DC,data?HIGH:LOW);digitalWrite(PIN_CS,LOW);transaction=true;
 }
-void endWrite(){if(!transaction)return;digitalWrite(PIN_CS,HIGH);if(!software)lcd.endTransaction();transaction=false;}
+void endWrite(){if(!transaction)return;digitalWrite(PIN_CS,HIGH);if(!software&&!dmaActive)lcd.endTransaction();transaction=false;}
+uint8_t exchange(uint8_t v){
+ if(!dmaActive)return lcd.transfer(v);
+ if(dmaFault)return 0;
+ spi_transaction_t t{};t.length=8;t.flags=SPI_TRANS_USE_TXDATA;t.tx_data[0]=v;
+ if(readPhase)t.flags|=SPI_TRANS_USE_RXDATA;
+ if(spi_device_polling_transmit(readPhase?readDev:writeDev,&t)!=ESP_OK){dmaFault=true;return 0;}
+ return readPhase?t.rx_data[0]:0;
+}
 void tx(uint8_t v){
- if(!software){lcd.transfer(v);return;}
+ if(!software){exchange(v);return;}
  const bool idle=(mode==SPI_MODE2||mode==SPI_MODE3), phase=(mode==SPI_MODE1||mode==SPI_MODE3);
  const unsigned us=(500000UL+hz-1)/hz;
  for(int i=7;i>=0;--i){
@@ -90,18 +158,18 @@ void report(const char* msg){Serial.print("\r\n");Serial.println(msg);prompt();}
 bool ready(){return int32_t(millis()-due)>=0;}
 void busStart(){pinMode(PIN_CS,OUTPUT);digitalWrite(PIN_CS,HIGH);pinMode(PIN_DC,OUTPUT);digitalWrite(PIN_DC,HIGH);pinMode(PIN_RST,OUTPUT);digitalWrite(PIN_RST,HIGH);
  if(software){pinMode(PIN_SCK,OUTPUT);pinMode(PIN_MOSI,OUTPUT);digitalWrite(PIN_SCK,mode==SPI_MODE2||mode==SPI_MODE3);}
- else lcd.begin(PIN_SCK,misoEnabled?PIN_MISO:-1,PIN_MOSI,PIN_CS);
+ else {dmaFault=false;if(!dmaWanted||!startDma()){dmaActive=false;lcd.begin(PIN_SCK,misoEnabled?PIN_MISO:-1,PIN_MOSI,PIN_CS);if(dmaWanted)Serial.println("[WARN] DMA unavailable; Arduino SPI fallback");}}
  if(!misoEnabled||software)pinMode(PIN_MISO,INPUT);
 }
-void setBus(bool soft){linkResult=LINK_UNKNOWN;endWrite();if(!software)lcd.end();software=soft;busStart();}
+void setBus(bool soft){linkResult=LINK_UNKNOWN;endWrite();if(!software)stopHardware();software=soft;busStart();}
 void cancel(bool announce=true){
- endWrite();autoBacklight=false;autoPending=false;animate=false;benchTarget=0;
+ endWrite();autoBacklight=false;autoPending=false;animate=false;benchTarget=0;if(sweep){hz=sweepRestore;sweep=false;}fbReady=false;
  if(job==PROBE){busStart();initialized=false;}
  if(job>=POWER_WAIT&&job<=DISPLAY_WAIT){digitalWrite(PIN_RST,HIGH);initialized=false;}
  job=IDLE;repeat=false;compositeHeaderPhase=false;digitalWrite(PIN_CS,HIGH);
  if(announce)report("[OK] Job stopped; Q2/Q4 unchanged");
 }
-void area(uint16_t x,uint16_t y,uint16_t w,uint16_t h,uint16_t c){endWrite();rx=x;ry=y;rw=w;rh=h;rc=c;row=col=0;}
+void area(uint16_t x,uint16_t y,uint16_t w,uint16_t h,uint16_t c){endWrite();rx=x;ry=y;rw=w;rh=h;rc=c;row=col=0;fbReady=false;}
 // Compact 5x7 uppercase diagnostic font, rendered directly into the streamed raster.
 const char glyphChars[]="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-/ .";
 const uint8_t glyphs[][5]={
@@ -110,8 +178,8 @@ const uint8_t glyphs[][5]={
  {0,0x36,0x36,0,0},{8,8,8,8,8},{0x20,0x10,8,4,2},{0,0,0,0,0},{0,0x60,0x60,0,0}};
 const char* linkText(){return linkResult==LINK_MATCH?"MATCH":linkResult==LINK_INCONCLUSIVE?"UNVERIFIED":linkResult==LINK_DISABLED?"OFF":"NOT TESTED";}
 void readReg(uint8_t code,uint8_t* out,unsigned n){
- beginWrite(false);tx(code);digitalWrite(PIN_DC,HIGH);
- for(unsigned i=0;i<n;i++)out[i]=lcd.transfer(0);endWrite();
+ readPhase=true;beginWrite(false);tx(code);digitalWrite(PIN_DC,HIGH);
+ for(unsigned i=0;i<n;i++)out[i]=exchange(0);endWrite();readPhase=false;
 }
 void checkLink(){
  linkResult=LINK_UNKNOWN;memset(readId,0,sizeof(readId));
@@ -129,14 +197,14 @@ void prepareHeader(){
  // Fit long status lines on 240 px; use short labels and two-digit fractional FPS.
  screenScale=(W>=240&&H>=240)?2:1;
  headerHeight=min(unsigned(H/2),unsigned(4+9*9*screenScale));
- snprintf(screenLines[0],40,"LUMI V0.6.7");
+ snprintf(screenLines[0],40,"LUMI V0.6.8");
  snprintf(screenLines[1],40,"%s %uX%u",shortController(),W,H);
  snprintf(screenLines[2],40,"MISO7: %s",linkText());
  snprintf(screenLines[3],40,"MOSI11: %s",linkResult==LINK_MATCH?"MATCH":"TX ONLY");
  snprintf(screenLines[4],40,"ID %02X %02X %02X %02X",readId[0],readId[1],readId[2],readId[3]);
  if(lastFrameUs)snprintf(screenLines[5],40,"TX FPS: %.2f",1000000.0/lastFrameUs);else snprintf(screenLines[5],40,"TX FPS: --");
- snprintf(screenLines[6],40,"SPI: %lu KHZ",(unsigned long)(hz/1000));
- snprintf(screenLines[7],40,"PWM: %d Q4: %d",pwm,q4);
+ snprintf(screenLines[6],40,"%s %lu KHZ",dmaActive?"DMA":"SPI",(unsigned long)(hz/1000));
+ snprintf(screenLines[7],40,"CPU %.0f TX %.0f MS",lastRenderUs/1000.0,lastTransferUs/1000.0);
  if(benchDone)snprintf(screenLines[8],40,"BENCH %u: %.2f FPS",benchDone,1000000.0*benchDone/benchTotal);
  else snprintf(screenLines[8],40,"BENCH: READY");
 }
@@ -148,7 +216,7 @@ void beginPattern(){
  area(0,top,W,H-top,0);patternStartedUs=micros();
 }
 void nextComposite(){
- prepareHeader();frameBytes=uint32_t(W)*H*(pixelFormat==0x66?3:2);frameStartedUs=micros();
+ prepareHeader();renderUs=transferUs=0;frameBytes=uint32_t(W)*H*(pixelFormat==0x66?3:2);frameStartedUs=micros();
  if(overlay){compositeHeaderPhase=true;job=PATTERN;drawing=9;region=15;area(0,0,W,headerHeight,0);}
  else beginPattern();
 }
@@ -156,15 +224,17 @@ void diagnosticScreen(){
  checkLink();nextComposite();
 }
 void completeComposite(){
- lastPatternUs=micros()-patternStartedUs;
+ lastPatternUs=micros()-patternStartedUs;lastRenderUs=renderUs;lastTransferUs=transferUs;
  lastFrameUs=micros()-frameStartedUs;if(!lastFrameUs)lastFrameUs=1;
- Serial.printf("[FPS] %.3f FPS | %.2f ms | %.2f KiB/s | %lu pixel bytes | pattern %.2f ms\\n",1000000.0/lastFrameUs,lastFrameUs/1000.0,frameBytes*1000000.0/lastFrameUs/1024.0,(unsigned long)frameBytes,lastPatternUs/1000.0);
+ Serial.printf("[FPS] %.3f FPS | %.2f ms | %.2f KiB/s | %lu pixel bytes | pattern %.2f ms\n",1000000.0/lastFrameUs,lastFrameUs/1000.0,frameBytes*1000000.0/lastFrameUs/1024.0,(unsigned long)frameBytes,lastPatternUs/1000.0);
  if(benchTarget){
   ++benchDone;benchTotal+=lastFrameUs;
   if(benchDone==1||lastFrameUs<benchMin)benchMin=lastFrameUs;
   if(lastFrameUs>benchMax)benchMax=lastFrameUs;
   if(benchDone>=benchTarget){
-   Serial.printf("[BENCH] frames=%u avg=%.3f FPS avg_ms=%.2f min_ms=%.2f max_ms=%.2f payload=%.2f KiB/s\\n",benchDone,1000000.0*benchDone/benchTotal,benchTotal/1000.0/benchDone,benchMin/1000.0,benchMax/1000.0,frameBytes*1000000.0*benchDone/benchTotal/1024.0);
+   Serial.printf("[BENCH] frames=%u avg=%.3f FPS avg_ms=%.2f min_ms=%.2f max_ms=%.2f payload=%.2f KiB/s\n",benchDone,1000000.0*benchDone/benchTotal,benchTotal/1000.0/benchDone,benchMin/1000.0,benchMax/1000.0,frameBytes*1000000.0*benchDone/benchTotal/1024.0);
+   if(sweep&&++sweepIndex<sizeof(sweepHz)/sizeof(sweepHz[0])){hz=sweepHz[sweepIndex];benchDone=0;benchTotal=0;benchMin=benchMax=0;benchTarget=sweepFrames;Serial.printf("[SWEEP] requested %lu Hz\n",(unsigned long)hz);nextComposite();return;}
+   if(sweep){hz=sweepRestore;sweep=false;Serial.println("[SWEEP] complete; restored clock");}
    benchTarget=0;animate=false;
   }
  }
@@ -201,7 +271,38 @@ uint16_t pixel(uint16_t x,uint16_t y){
  if(drawing==4)return (x%20<2||y%20<2)?0xffff:((x/20+y/20)%2?0xf800:0x001f);
  return colors[min(7U,unsigned(x)*8/W)];
 }
+// Render a complete dirty rectangle into alternating PSRAM buffers.
+ // DMA uses only aligned internal SRAM staging buffers; no direct PSRAM DMA.
+bool dmaStrip(){
+ if(dmaFault)return false;
+ if(!fbReady){
+  uint32_t t=micros();fbIndex^=1;
+  for(unsigned y=0;y<rh;y++)for(unsigned x=0;x<rw;x++)fb[fbIndex][y*rw+x]=pixel(rx+x,ry+y);
+  renderUs+=micros()-t;fbReady=true;
+ }
+ if(row>=rh){endWrite();return true;}
+ if(!transaction){if(frameStyle==2)ramStart(rx,ry+row,rw,1);else ramStart(rx,ry,rw,rh);}
+ if(dmaFault)return false;
+ unsigned bpp=pixelFormat==0x66?3:2;
+ unsigned at=unsigned(row)*rw+col,remaining=unsigned(rw)*rh-at;
+ if(frameStyle==2)remaining=rw-col;
+ unsigned count=min(remaining,unsigned(DMA_BYTES/bpp));
+ uint32_t t=micros();uint8_t* buf=dmaBuf[dmaIndex^=1];
+ for(unsigned i=0,j=0;i<count;i++){
+  uint16_t c=fb[fbIndex][at+i];
+  if(bpp==3){buf[j++]=(c>>8)&0xf8;buf[j++]=(c>>3)&0xfc;buf[j++]=(c<<3)&0xf8;}
+  else{buf[j++]=c>>8;buf[j++]=c;}
+ }
+ renderUs+=micros()-t;t=micros();
+ spi_transaction_t tr{};tr.length=count*bpp*8;tr.tx_buffer=buf;
+ if(spi_device_transmit(writeDev,&tr)!=ESP_OK){dmaFault=true;return false;}
+ transferUs+=micros()-t;
+ at+=count;row=at/rw;col=at%rw;
+ if(frameStyle==2||row>=rh)endWrite();
+ return row>=rh;
+}
 bool strip(){
+ if(dmaActive&&!software)return dmaStrip();
  if(row>=rh){endWrite();return true;}
  if(!transaction){
   if(frameStyle==2)ramStart(rx+col,ry+row,rw-col,1);
@@ -260,7 +361,7 @@ void tick(){
  case PROBE:if(ready()){if(probeEdges>=30){busStart();job=IDLE;report("[OK] Probe done; send r");}else{digitalWrite(probePin,(probeEdges++%2)==0?HIGH:LOW);due=millis()+100;}}break;
  }
 }
-void probe(int pin){cancel(false);initialized=false;if(!software)lcd.end();const int pins[]={PIN_SCK,PIN_MOSI,PIN_CS,PIN_DC,PIN_RST};for(int p:pins){pinMode(p,OUTPUT);digitalWrite(p,p==PIN_CS?HIGH:LOW);}probePin=pin;probeEdges=0;due=millis();job=PROBE;report("[RUN] GPIO 5 Hz / 3 seconds");}
+void probe(int pin){cancel(false);initialized=false;if(!software)stopHardware();const int pins[]={PIN_SCK,PIN_MOSI,PIN_CS,PIN_DC,PIN_RST};for(int p:pins){pinMode(p,OUTPUT);digitalWrite(p,p==PIN_CS?HIGH:LOW);}probePin=pin;probeEdges=0;due=millis();job=PROBE;report("[RUN] GPIO 5 Hz / 3 seconds");}
 // Raw transistor control only; never connect GPIO directly to J8.10/11.
 void releaseQ2(){if(pwmAttached){ledcDetachPin(PIN_Q2);pwmAttached=false;}pinMode(PIN_Q2,INPUT);q2=-1;pwm=-1;}
 void rawQ2(int level){releaseQ2();digitalWrite(PIN_Q2,level);pinMode(PIN_Q2,OUTPUT);q2=level;}
@@ -288,15 +389,16 @@ void powerOff(){
 }
 void factorySettings(){
  cancel(false);releaseQ2();pinMode(PIN_Q4,INPUT);q4=-1;initialized=false;
- hz=1000000;mode=SPI_MODE0;misoEnabled=true;setBus(false);nativeW=240;nativeH=400;madctl=0xc0;geometry();
+ hz=40000000;readHz=2000000;dmaWanted=true;mode=SPI_MODE0;misoEnabled=true;setBus(false);nativeW=240;nativeH=400;madctl=0xc0;geometry();
  controller=1;alternate=false;csStyle=0;frameStyle=1;pixelFormat=0x55;offsetX=offsetY=0;
  startupLowDuty=75;inverted=true;q4ActiveHigh=true;pwmHz=1000;pwmDuringInit=true;autoStart=true;heartbeat=false;overlay=true;lastFrameUs=0;benchDone=0;benchTotal=0;
  Serial.println("[OK] RAM defaults restored; Q2/Q4 Hi-Z; send power");
 }
 void status(){
+ Serial.printf("DMA=%d PSRAM buffers=%d READ=%lu Hz; SCK requested (not measured)\n",dmaActive,fb[0]&&fb[1],(unsigned long)readHz);
  Serial.printf("SPI=%lu Hz MODE=%u MADCTL=%02X PROFILE=%s LCD=%ux%u\n",(unsigned long)hz,mode,madctl,alternate?"alternate":"LUMI",W,H);
  Serial.printf("MISO GPIO7: %s; last test=%s; MOSI GPIO11: %s\n",misoEnabled?"enabled":"disabled",linkText(),linkResult==LINK_MATCH?"register match":"TX only");
- if(lastFrameUs)Serial.printf("LAST COMPOSITE FPS=%.3f FRAME_MS=%.2f\\n",1000000.0/lastFrameUs,lastFrameUs/1000.0);
+ if(lastFrameUs)Serial.printf("LAST COMPOSITE FPS=%.3f FRAME_MS=%.2f\n",1000000.0/lastFrameUs,lastFrameUs/1000.0);
  Serial.printf("CONTROLLER=%s NATIVE=%ux%u (configured, not detected)\n",controllerNames[controller],nativeW,nativeH);
  Serial.printf("BUS=%s CS=%u FRAME=%u PIXEL=%02X OFFSET=%u,%u\n",software?"SOFT":"HW",csStyle,frameStyle,pixelFormat,offsetX,offsetY);
  Serial.printf("JOB=%d INIT_SENT=%d REPEAT=%d ROW=%u/%u HEAP=%lu\n",job,initialized,repeat,row,rh,(unsigned long)ESP.getFreeHeap());
@@ -305,7 +407,7 @@ void status(){
  Serial.printf("GPIO8 RESET=%d GPIO9 DC=%d GPIO10 CS=%d GPIO11 MOSI=%d GPIO12 SCK=%d\n",digitalRead(8),digitalRead(9),digitalRead(10),digitalRead(11),digitalRead(12));
 }
 void help(){Serial.println(
-"=== LUMI LCD DIAGNOSTICS v0.6.7 ===\n"
+"=== LUMI LCD DIAGNOSTICS v0.6.8 ===\n"
 "1. LCD: r reset/init | t/test | loop | stop | u0/u1 | on/off | inv0/inv1 | mad XX\n"
 "2. SPI: slow=100kHz | 1/5/a/b/c=1/5/10/20/40MHz | m0..m3\n"
 "3. GPIO: g8..g12 probe | status | start0/start1 verified Q4 then init\n"
@@ -318,7 +420,8 @@ void help(){Serial.println(
 "10. Brightness: brightness N (also sets RAM startup duty)\n"
 "11. Readback: miso1/miso0 | read XX N | id | diag (verified SDO only, hardware SPI)\n"
 "12. Performance: bench [N] | fps | animate | overlay0/overlay1 | diag\n"
-"13. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
+"13. DMA: dma0/dma1 | spi MHz | readhz Hz | benchall | stats\n"
+"14. Console: ?/help/menu | history | echo0/echo1 | hb0/hb1 | Ctrl-C stop\n"
 "Enter=execute, Backspace=edit, Up/Down=history. Default Q2 LOW-active, Q4 HIGH-active; settings are volatile.");}
 bool hexByte(const String& t){return t.length()==2&&isxdigit(t[0])&&isxdigit(t[1]);}
 void execute(String s){
@@ -336,14 +439,18 @@ void execute(String s){
  if(s=="poweroff"){powerOff();return;}
  if(s=="q2low"||s=="q2high"){cancel(false);releaseQ2();inverted=s=="q2low";Serial.println("[ACK] Q2 polarity updated; Q2 Hi-Z; RAM only");return;}
  if(s=="q4low"||s=="q4high"){cancel(false);pinMode(PIN_Q4,INPUT);q4=-1;initialized=false;q4ActiveHigh=s=="q4high";Serial.println("[ACK] Q4 polarity updated; Q4 Hi-Z; RAM only");return;}
- if(s=="fps"){if(lastFrameUs)Serial.printf("[FPS] last full composite %.3f FPS, %.2f ms\\n",1000000.0/lastFrameUs,lastFrameUs/1000.0);else Serial.println("[INFO] No full composite measured");return;}
+ if(s=="stats"){status();Serial.printf("Render/pack %.2f ms DMA wait %.2f ms PSRAM free %lu\n",lastRenderUs/1000.0,lastTransferUs/1000.0,(unsigned long)ESP.getFreePsram());return;}
+ if(s=="dma0"||s=="dma1"){cancel(false);dmaWanted=s=="dma1";setBus(false);initialized=false;Serial.println("[OK] Bus changed; send r");return;}
+ if(s.startsWith("spi ")||s.startsWith("readhz ")){unsigned v;char extra;bool rd=s.startsWith("readhz ");if(sscanf(s.c_str()+(rd?7:4),"%u %c",&v,&extra)!=1||(rd?(v<100000||v>10000000):(v<1||v>80))){Serial.println("[ERR] spi 1..80 MHz / readhz 100000..10000000");return;}cancel(false);if(rd)readHz=v;else hz=v*1000000UL;Serial.println("[OK] Requested clock updated");return;}
+ if(s=="benchall"){if(!initialized||software){Serial.println("[ERR] Initialize hardware SPI first");return;}cancel(false);sweep=true;sweepRestore=hz;sweepIndex=0;hz=sweepHz[0];benchTarget=sweepFrames;benchDone=0;benchTotal=0;benchMin=benchMax=0;Serial.println("[SWEEP] experimental clocks through 80 MHz; stop cancels");nextComposite();return;}
+ if(s=="fps"){if(lastFrameUs)Serial.printf("[FPS] last full composite %.3f FPS, %.2f ms\n",1000000.0/lastFrameUs,lastFrameUs/1000.0);else Serial.println("[INFO] No full composite measured");return;}
  if(s=="overlay0"||s=="overlay1"){cancel(false);overlay=s=="overlay1";if(initialized)nextComposite();return;}
  if(s=="animate"||s=="bench"||s.startsWith("bench ")){
   if(!initialized){Serial.println("[WARN] Init not sent; use r");return;}
   unsigned n=5;char extra;
   if(s.startsWith("bench ")&&(sscanf(s.c_str()+6,"%u %c",&n,&extra)!=1||n<1||n>100)){Serial.println("[ERR] bench N (1..100)");return;}
   cancel(false);benchDone=0;benchTotal=0;benchMin=benchMax=0;animate=s=="animate";benchTarget=animate?0:n;
-  Serial.printf("[RUN] %s at %lu Hz\\n",animate?"animation":"benchmark",(unsigned long)hz);nextComposite();return;
+  Serial.printf("[RUN] %s at %lu Hz\n",animate?"animation":"benchmark",(unsigned long)hz);nextComposite();return;
  }
  if(s=="diag"){cancel(false);diagnosticScreen();return;}
  if(s=="miso1"||s=="miso0"){
@@ -354,8 +461,7 @@ void execute(String s){
   if(!misoEnabled||software){Serial.println("[ERR] Enable verified SDO with miso1; hardware SPI required");return;}
   unsigned code=0xd3,count=4;char extra;
   if(s!="id"&&(sscanf(s.c_str()+5,"%x %u %c",&code,&count,&extra)!=2||code>255||count<1||count>16)){Serial.println("[ERR] read XX N, 1..16 bytes");return;}
-  cancel(false);beginWrite(false);tx(uint8_t(code));digitalWrite(PIN_DC,HIGH);
-  uint8_t bytes[16];for(unsigned i=0;i<count;i++)bytes[i]=lcd.transfer(0);endWrite();
+  cancel(false);uint8_t bytes[16];readReg(uint8_t(code),bytes,count);
   Serial.printf("[RX] %02X:",code);for(unsigned i=0;i<count;i++)Serial.printf(" %02X",bytes[i]);Serial.println(" (raw incl. possible dummy byte)");return;
  }
  if(s.startsWith("brightness ")){
@@ -467,7 +573,7 @@ void serialTick(){
 }
 void setup(){
  pinMode(PIN_Q2,INPUT);pinMode(PIN_Q4,INPUT);Serial.begin(115200);busStart();line.reserve(65);
- Serial.println("\nLUMI LCD TEST v0.6.7 | Q2/Q4 Hi-Z at boot");
+ Serial.println("\nLUMI LCD TEST v0.6.8 | Q2/Q4 Hi-Z at boot");
 #if defined(LUMI_TARGET_N32R16)
  Serial.println("TARGET N32R16 | OPI flash / OPI PSRAM");
 #elif defined(LUMI_TARGET_N16R8)
@@ -480,4 +586,4 @@ void setup(){
  if(autoStart){autoPending=true;autoDue=millis()+300;Serial.println("[INFO] Automatic p75 -> q1 -> reset/init in 300 ms");}
  help();status();Serial.println("Verify wiring; power = PWM then Q4 active then reset/init.");prompt();
 }
-void loop(){serialTick();if(autoPending&&int32_t(millis()-autoDue)>=0){autoPending=false;powerOn();}tick();if(heartbeat&&millis()-lastHeartbeat>=5000){lastHeartbeat=millis();char msg[80];snprintf(msg,sizeof(msg),"[HB] uptime=%lus job=%d",(unsigned long)(millis()/1000),job);report(msg);}delay(1);}
+void loop(){serialTick();if(autoPending&&int32_t(millis()-autoDue)>=0){autoPending=false;powerOn();}tick();if(heartbeat&&millis()-lastHeartbeat>=5000){lastHeartbeat=millis();char msg[80];snprintf(msg,sizeof(msg),"[HB] uptime=%lus job=%d",(unsigned long)(millis()/1000),job);report(msg);}if(dmaFault){cancel(false);dmaWanted=false;setBus(false);initialized=false;Serial.println("[ERR] DMA transfer failed; fallback selected, send r");}if(job==IDLE||job==POWER_WAIT||job==RESET_LOW||job==RESET_HIGH||job==SW_RESET||job==SLEEP_WAIT||job==DISPLAY_WAIT||job==HOLD||job==PROBE||!dmaActive)delay(1);else taskYIELD();}
